@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.2.0
+// @version      0.3.0
 // @description  隐藏推荐右栏，紧凑浏览社区帖子，原位查看正文、图片和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
 // @run-at       document-start
 // @noframes
 // @grant        GM_addStyle
+// @grant        GM_info
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -117,6 +118,7 @@
             > .bbs-content__forward-wrapper { grid-area: 6 / 1 / 7 / -1; margin: 4px 0; }
             > .bbs-new-style-bottom {
                 grid-area: 7 / 2 / 8 / -1; align-self: center; margin: 8px 0 0 12px;
+                .bbs-new-style-bottom__actions:has(> .bbs-new-style-bottom__like) { order: -1; margin-inline-end: 8px; }
             }
         }
         .xhr-card-actions {
@@ -142,6 +144,7 @@
         html[data-xhr-page="list"] .bbs-home__content-item[data-xhr-comments] :is(.bbs-new-style-bottom__comment, .content-list__comment) {
             display: none;
         }
+        html[data-xhr-page="list"] .bbs-home__content-item[data-xhr-comments] .bbs-new-style-bottom__like { margin-inline-start: 0; }
     `);
 
     function getPostUrl(value) {
@@ -278,12 +281,14 @@
         const { title, summary } = cardData;
         const url = getPostUrl(cardData.url);
         if (!url) return;
+        if (options.postStep) opener.scrollIntoView({ block:'nearest', behavior:'instant' });
 
         const dialog = document.createElement('dialog');
         dialog.id = 'xhr-preview';
         dialog.setAttribute('aria-labelledby', 'xhr-preview-title');
         dialog.innerHTML = `
             <header class="xhr-bar"><h2 id="xhr-preview-title"></h2>
+                <button type="button" data-post-prev>上一帖</button><button type="button" data-post-next>下一帖</button>
                 <button type="button" data-gallery hidden></button>
                 <a target="_blank" rel="noopener noreferrer">打开原帖</a>
                 <button type="button" data-close autofocus aria-label="关闭预览">关闭</button></header>
@@ -297,6 +302,33 @@
         const toggle = find('[data-gallery]');
         const status = find('[role=status]');
         const images = [];
+        const card = opener.closest(CARD_SELECTOR);
+        const previousPost = find('[data-post-prev]');
+        const nextPost = find('[data-post-next]');
+        function adjacentPost(step) {
+            if (!card?.isConnected || getPostUrl(card.querySelector(cardLink)?.getAttribute('href'))?.pathname !== url.pathname) return null;
+            const sibling = step < 0 ? 'previousElementSibling' : 'nextElementSibling';
+            for (let node = card[sibling]; node; node = node[sibling]) {
+                if (!node.matches(CARD_SELECTOR)) continue;
+                const target = getPostUrl(node.querySelector(cardLink)?.getAttribute('href'));
+                if (target && target.pathname !== url.pathname) return node;
+            }
+            return null;
+        }
+        function updatePostButtons() {
+            previousPost.disabled = !adjacentPost(-1);
+            nextPost.disabled = !adjacentPost(1);
+        }
+        function switchPost(step) {
+            const target = adjacentPost(step);
+            const button = target?.querySelector('[data-xhr-action="preview"]');
+            if (button) openPreview(readCard(target), button, { postStep:step });
+        }
+        previousPost.onclick = () => switchPost(-1);
+        nextPost.onclick = () => switchPost(1);
+        updatePostButtons();
+        const listObserver = new MutationObserver(updatePostButtons);
+        if (card?.parentElement) listObserver.observe(card.parentElement, { childList:true, subtree:true, attributeFilter:['href'] });
         const originalLocation = location.href;
         const scrollPositions = [];
         const openerTop = opener?.getBoundingClientRect().top;
@@ -473,6 +505,7 @@
         });
         dialog.addEventListener('close', () => {
             clearTimeout(timer);
+            listObserver.disconnect();
             observer?.disconnect();
             if (frame?.contentDocument) leaveDetail(frame.contentDocument);
             dialog.remove();
@@ -496,6 +529,8 @@
         document.body.append(dialog);
         activePreview = dialog;
         dialog.showModal();
+        const repeat = options.postStep > 0 ? nextPost : previousPost;
+        if (options.postStep && !repeat.disabled) repeat.focus({ preventScroll:true });
         const selectedImage = addImage(options.imageSrc || cardData.images[options.imageIndex]);
         if (selectedImage >= 0) showImage(selectedImage);
         else showReader();
@@ -503,6 +538,13 @@
 
     const detailDocuments = new WeakMap();
     const detailLinkSelector = 'a[data-user-id], a[href^="heybox://"], a[href*="/open_inapp/#heybox://"]';
+    const commentBodySelector = '.link-comment :is(.comment-item__content, .children-item__comment-content)';
+
+    function markPureCy(body) {
+        const text = body.textContent.trim();
+        const pure = /^(cy|插眼)$/i.test(text) || (!text && body.classList.contains('cy'));
+        body.toggleAttribute('data-xhr-pure-cy', pure && !body.querySelector('img, svg, a, video, audio, iframe, button'));
+    }
 
     function webLinkFor(anchor) {
         const id = value => /^[1-9]\d*$/.test(String(value ?? ''));
@@ -599,6 +641,7 @@
             }
         });
         if (doc !== document) return;
+        if (hidePureCy) visit(commentBodySelector, markPureCy);
         const header = doc.querySelector('#page-bbs-link .page-header--right');
         if (header && !header.querySelector('[data-xhr-jump]')) {
             const button = doc.createElement('button');
@@ -622,6 +665,13 @@
             box-sizing:border-box; max-width:48rem; margin-inline:auto; padding-inline:clamp(12px, 3vw, 28px);
         }
         #page-bbs-link .link-comment { scroll-margin-top: 5rem; }
+        html[data-xhr-hide-cy] #page-bbs-link .link-comment {
+            .comment-children-item:has(.children-item__comment-content[data-xhr-pure-cy]),
+            .link-comment__comment-item:has(.comment-item__content[data-xhr-pure-cy]):not(:has(
+                .comment-item__image-wrapper, .comment-children__load-all,
+                .children-item__comment-content:not([data-xhr-pure-cy])
+            )) { display:none !important; }
+        }
         #page-bbs-link .page-header--right:has(> [data-xhr-jump]) {
             display:inline-flex; align-items:center; gap:12px; width:auto; flex:none;
         }
@@ -639,6 +689,7 @@
     let currentPath;
     let pendingComments = false;
     let showSidebar = GM_getValue('showRecommendationSidebar', false);
+    let hidePureCy = GM_getValue('hidePureCy', false);
 
     function applySidebarPreference() {
         document.documentElement?.toggleAttribute('data-xhr-hide-side', !showSidebar);
@@ -648,6 +699,35 @@
         showSidebar = !showSidebar;
         GM_setValue('showRecommendationSidebar', showSidebar);
         applySidebarPreference();
+    });
+
+    GM_registerMenuCommand('显示 / 隐藏纯插眼评论', () => {
+        hidePureCy = !hidePureCy;
+        GM_setValue('hidePureCy', hidePureCy);
+        if (pageType === 'post') {
+            document.documentElement.toggleAttribute('data-xhr-hide-cy', hidePureCy);
+            if (hidePureCy) document.querySelectorAll(commentBodySelector).forEach(markPureCy);
+            observePage();
+        }
+    });
+
+    function observePage() {
+        const options = { childList: true, subtree: true };
+        if (pageType === 'list') Object.assign(options, { attributeFilter: ['href'], characterData: true });
+        if (pageType === 'post' && hidePureCy) Object.assign(options, { attributeFilter: ['class'], characterData: true });
+        observer.observe(document, options);
+    }
+
+    GM_registerMenuCommand('查看本页运行状态', () => {
+        const pageName = { list:'社区列表', post:'帖子详情' }[pageType] || '其他页面';
+        const lines = [`小黑盒 · 看帖 ${GM_info.script.version}`, `当前页面：${pageName}`];
+        if (pageType) {
+            const side = document.querySelector('#page-bbs-community > .content > .cpt-right-side, #page-bbs-link > .content > .cpt-right-side');
+            const sideState = side ? (side.getBoundingClientRect().width ? '可见' : '已收起') : '未找到';
+            lines.push('推荐右栏：' + sideState);
+        }
+        if (pageType === 'list') lines.push('预览入口：' + document.querySelectorAll('[data-xhr-action="preview"]').length + ' 个');
+        window.alert(lines.join('\n'));
     });
 
     function applyToTree(root) {
@@ -672,13 +752,10 @@
         if (pageType) document.documentElement.dataset.xhrPage = pageType;
         else delete document.documentElement.dataset.xhrPage;
         pendingComments = pageType === 'post' && location.hash === commentHash;
+        document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
         applyToTree(document);
-        if (pageType) {
-            const options = { childList: true, subtree: true };
-            if (pageType === 'list') Object.assign(options, { attributeFilter: ['href'], characterData: true });
-            observer.observe(document, options);
-        }
+        if (pageType) observePage();
         return true;
     }
 
@@ -739,8 +816,12 @@
         if (!syncRoute() && pageType) {
             const changedCards = new Set();
             for (const record of records) {
+                const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+                if (pageType === 'post' && hidePureCy) {
+                    const body = element?.closest(commentBodySelector);
+                    if (body?.isConnected) markPureCy(body);
+                }
                 if (pageType === 'list') {
-                    const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
                     const card = element?.closest(CARD_SELECTOR);
                     if (card) {
                         if (card.isConnected) changedCards.add(card);

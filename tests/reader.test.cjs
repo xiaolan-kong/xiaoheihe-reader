@@ -17,9 +17,12 @@ async function testPage(t) {
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     await page.addInitScript({ content: `
         if (window === top && location.origin === '${site}') {
+            window.GM_info = { script: { version: '${require('../package.json').version}' } };
             window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(key)) ?? fallback;
             window.GM_setValue = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-            window.GM_registerMenuCommand = (name, callback) => { window.toggleReaderSidebar = callback; };
+            window.readerMenus = Object.create(null);
+            window.GM_registerMenuCommand = (name, callback) => { window.readerMenus[name] = callback; };
+            window.toggleReaderSidebar = () => window.readerMenus['显示 / 隐藏推荐右栏']();
             window.GM_addStyle = css => {
                 const add = () => {
                     const style = document.createElement('style');
@@ -35,6 +38,44 @@ async function testPage(t) {
     return page;
 }
 
+test('纯插眼过滤可恢复，保留带图、正文及有回复的楼层', async t => {
+    const page = await testPage(t);
+    const post = site + '/app/bbs/link/500';
+    const child = (id, content) => `<div class="comment-children-item" id="${id}">
+        <p class="children-item__comment-content cy">${content}</p></div>`;
+    const floor = (id, content, extra = '') => `<div class="link-comment__comment-item" id="${id}">
+        <div class="comment-item__content-container"><div class="comment-item__content cy">${content}</div>${extra}</div></div>`;
+    const rows = [
+        floor('empty', ''), floor('literal', 'CY'), floor('text', '插眼，等实测'),
+        floor('picture', '插眼', '<div class="comment-item__image-wrapper"><img alt="原图"></div>'),
+        floor('link', '<a href="#source">CY</a>'),
+        floor('replies', '插眼', child('pure-reply', 'cy') + child('substance', '已经试过')),
+        floor('unloaded', '', '<button class="comment-children__load-all">查看更多回复</button>'),
+        floor('all-pure', 'CY', child('flagged-child', ''))
+    ].join('');
+    await page.route(post, route => route.fulfill({ contentType: 'text/html; charset=utf-8',
+        body: '<div id="page-bbs-link"><div class="link-comment">' + rows + '</div></div>' }));
+    await page.goto(post);
+    const toggle = () => page.evaluate(() => window.readerMenus['显示 / 隐藏纯插眼评论']());
+    const empty = page.locator('#empty');
+    assert.equal(await page.locator('#literal').isVisible(), true);
+    await toggle();
+    await page.locator('#literal').waitFor({ state: 'hidden' });
+    for (const id of ['empty', 'literal', 'pure-reply', 'all-pure']) {
+        assert.equal(await page.locator('#' + id).evaluate(el => getComputedStyle(el).display), 'none', id);
+    }
+    for (const id of ['text', 'picture', 'link', 'replies', 'substance', 'unloaded']) {
+        assert.equal(await page.locator('#' + id).isVisible(), true, id);
+    }
+    await page.locator('#literal .comment-item__content').evaluate(el => { el.firstChild.data = '补充一个细节'; });
+    await page.locator('#literal').waitFor({ state: 'visible' });
+    await page.reload();
+    await page.locator('#literal').waitFor({ state: 'hidden' });
+    await toggle();
+    assert.notEqual(await empty.evaluate(el => getComputedStyle(el).display), 'none');
+    assert.equal(await page.locator('#pure-reply').isVisible(), true);
+});
+
 function card(id) {
     const pictures = [1, 2, 3, 4].map(n =>
         `<div class="bbs-content__image"><img src="/image-${n}.svg"></div>`).join('');
@@ -42,8 +83,10 @@ function card(id) {
         <div class="bbs-list-content__header"><span class="header__user">作者</span></div>
         <h2 class="bbs-content__title">标题 ${id}</h2><p class="bbs-content__content">摘要 ${id}</p>
         <div class="bbs-content__imgs-wrapper">${pictures}<span class="bbs-content__image-cnt">共4张</span></div>
-        <div class="bbs-new-style-bottom"><div class="bbs-new-style-bottom__main-row">社区
-        <span class="bbs-new-style-bottom__comment">12</span></div></div></a></div>`;
+        <div class="bbs-new-style-bottom"><div class="bbs-new-style-bottom__main-row">
+        <span class="bbs-new-style-bottom__rich">社区</span><span class="bbs-new-style-bottom__spacer"></span>
+        <div class="bbs-new-style-bottom__actions"><span class="bbs-new-style-bottom__comment">12</span>
+        <span class="bbs-new-style-bottom__like">0</span></div></div></div></a></div>`;
 }
 
 async function mockCommunity(page, listing = card(101)) {
@@ -63,7 +106,9 @@ async function mockCommunity(page, listing = card(101)) {
              <p style="margin-top:1100px">正文末段 ${id}</p></article><div class="link-comment">全部评论</div></div>
              <aside class="cpt-right-side">相似内容</aside></div></div>`;
         const style = '<style>.hb-bbs-link__header{display:flex}.page-header--right{margin-left:auto}' +
-            '.page-header__share-btn{display:block;width:16px;height:16px}</style>';
+            '.page-header__share-btn{display:block;width:16px;height:16px}' +
+            '.bbs-new-style-bottom__main-row,.bbs-new-style-bottom__actions{display:flex;align-items:center}' +
+            '.bbs-new-style-bottom__spacer{flex:1}.bbs-new-style-bottom__like{margin-left:14px}</style>';
         return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + style + content });
     });
 }
@@ -78,6 +123,14 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
     const preview = page.locator('[data-xhr-action="preview"]');
     await preview.first().waitFor();
     assert.equal(await side.isVisible(), false);
+    const status = await page.evaluate(() => {
+        let message;
+        window.alert = text => { message = text; };
+        window.readerMenus['查看本页运行状态']();
+        return message;
+    });
+    assert.ok(status.includes('小黑盒 · 看帖 ' + require('../package.json').version));
+    assert.match(status, /当前页面：社区列表\n推荐右栏：已收起\n预览入口：1 个/);
     await page.evaluate(() => window.toggleReaderSidebar());
     await page.reload();
     assert.equal(await side.isVisible(), true);
@@ -119,6 +172,15 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
     assert.deepEqual(errors, []);
 });
 
+async function assertLikeBesideComments(card) {
+    const comments = await card.getByRole('button', { name: /^评论/ }).boundingBox();
+    const like = await card.locator('.bbs-new-style-bottom__like').boundingBox();
+    const gap = like.x - comments.x - comments.width;
+    assert.ok(gap >= 0 && gap <= 16, `原生点赞应紧邻评论右边，实际间距 ${gap}px`);
+    assert.ok(Math.abs(like.y + like.height / 2 - comments.y - comments.height / 2) <= 2, '点赞和评论应在同一行');
+    return gap;
+}
+
 test('宽窄窗口读到图文末段、关闭原位续刷、详情与分享同排', async t => {
     const page = await testPage(t);
     const cards = Array.from({ length: 20 }, (_, i) => card(800 + i)).join('');
@@ -142,6 +204,7 @@ test('宽窄窗口读到图文末段、关闭原位续刷、详情与分享同�
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '列表超出窗口');
         const previewBox = await preview.boundingBox();
         const commentBox = await comments.boundingBox();
+        await assertLikeBesideComments(target);
         assert.ok(Math.abs(previewBox.y + previewBox.height / 2 - commentBox.y - commentBox.height / 2) <= 2,
             '卡片预览、评论应当在同一行');
         assert.ok(previewBox.x + previewBox.width <= commentBox.x || commentBox.x + commentBox.width <= previewBox.x,
@@ -218,7 +281,8 @@ test('公开小黑盒首页、原帖预览和进入评论', { skip: !process.env
         const previewBox = await preview.boundingBox();
         const commentsBox = await controls.boundingBox();
         const cardBox = await firstCard.boundingBox();
-        t.diagnostic(`实站 ${width}px：帖子宽 ${Math.round(cardBox.width)}px，预览/评论入口纵坐标 ${Math.round(previewBox.y)}/${Math.round(commentsBox.y)}px`);
+        const likeGap = await assertLikeBesideComments(firstCard);
+        t.diagnostic(`实站 ${width}px：帖子宽 ${Math.round(cardBox.width)}px，预览/评论入口纵坐标 ${Math.round(previewBox.y)}/${Math.round(commentsBox.y)}px，点赞距评论 ${Math.round(likeGap)}px`);
         assert.ok(Math.abs(previewBox.y - commentsBox.y) <= 2);
         assert.ok(previewBox.x >= 0 && commentsBox.x + commentsBox.width <= width, '操作入口应在窗口内');
     }
@@ -251,4 +315,39 @@ test('公开小黑盒首页、原帖预览和进入评论', { skip: !process.env
         assert.ok(box.y < 900 && box.y + box.height > 0, '评论应当进入视口');
     } else assert.equal(await verification.count(), 1);
     t.diagnostic(`社区主栏 ${normal}px → ${wide}px；预览 ${result}；详情评论 ${await comments.isVisible() ? '已显示' : '原站要求验证'}`);
+});
+
+test('连续预览按已加载列表换帖，图集与原帖链接跟随，关窗回最后读的帖子', async t => {
+    const page = await testPage(t);
+    await page.setViewportSize({ width:390, height:720 });
+    await mockCommunity(page, [801, 'invalid', 801, 802, 803].map(card).join(''));
+    await page.goto(home);
+    await page.addStyleTag({ content:'main.list { height:460px; overflow:auto } .bbs-home__content-item { min-height:220px }' });
+    const prev = page.getByRole('button', { name:'上一帖', exact:true });
+    const next = page.getByRole('button', { name:'下一帖', exact:true });
+    await page.locator('.bbs-content__image img').first().click();
+    assert.equal(await prev.isDisabled(), true);
+    await page.keyboard.press('ArrowRight');
+    assert.match(await page.locator('dialog .xhr-gallery span').innerText(), /2\s*\/\s*4/);
+    await next.click();
+    await page.frameLocator('dialog[open] iframe').getByText('正文末段 802').waitFor();
+    assert.equal(await page.getByRole('link', { name:'打开原帖' }).getAttribute('href'), site + '/app/bbs/link/802');
+    assert.equal(await next.evaluate(el => el === document.activeElement), true);
+    await prev.click();
+    await page.locator('dialog[open]').getByRole('heading', { name:'标题 801', exact:true }).waitFor();
+    await next.click();
+    await next.click();
+    await page.frameLocator('dialog[open] iframe').getByText('正文末段 803').waitFor();
+    assert.equal(await next.isDisabled(), true);
+    await page.locator('.bbs-home__content-list').evaluate((list, html) => list.insertAdjacentHTML('beforeend', html), card(804));
+    await next.click();
+    await page.locator('dialog[open]').getByRole('heading', { name:'标题 804', exact:true }).waitFor();
+    assert.equal(await next.isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state:'detached' });
+    const last = page.locator('.bbs-home__content-item').filter({hasText:'标题 804'}).getByRole('button', {name:'预览'});
+    assert.equal(await last.evaluate(el => el === document.activeElement), true);
+    const anchor = await last.boundingBox();
+    const list = await page.locator('main').boundingBox();
+    assert.ok(anchor.y >= list.y && anchor.y + anchor.height <= list.y + list.height + 1);
 });
