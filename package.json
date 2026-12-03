@@ -1,8 +1,8 @@
 {
   "name": "xiaoheihe-reader",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "小黑盒社区桌面阅读与帖子预览用户脚本",
+  "description": "小黑盒社区板块导航与桌面看帖用户脚本",
   "scripts": {
     "check": "node --check xiaoheihe-reader.user.js",
     "test": "node --test tests/reader.test.cjs"
