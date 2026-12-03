@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.1
+// @version      0.5.2
 // @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
@@ -398,15 +398,77 @@
     const pageRoots = {list:'#page-bbs-community', board:'#page-topic-link', post:'#page-bbs-link'};
     let pageTools;
 
-    function goToPageTop() {
-        const root = document.querySelector(pageRoots[pageType]);
-        const native = root?.querySelector('.scroll-list__button-group > .scroll-list__top-btn');
-        if (native) return native.click();
-        const content = root?.querySelector('.bbs-home__content-item, .topic-link__item, .image-text__content, .post__content, #post-static, .link-comment') || root;
+    function pageScrollContent() {
+        return document.querySelector(pageRoots[pageType])?.querySelector('.bbs-home__content-item, .topic-link__item, .image-text__content, .post__content, #post-static, .link-comment');
+    }
+
+    function resetPageScroll(content = pageScrollContent()) {
         for (let node = content; node; node = node.parentElement) {
             if (node.scrollTop) node.scrollTo({top:0, behavior:'instant'});
         }
         window.scrollTo({top:0, behavior:'instant'});
+    }
+
+    function goToPageTop() {
+        const native = document.querySelector(pageRoots[pageType])?.querySelector('.scroll-list__button-group > .scroll-list__top-btn');
+        if (native) native.click();
+        else resetPageScroll();
+    }
+
+    const refreshKey = 'xhr-refresh-at-top';
+    let refreshAddress;
+    try {
+        const saved = sessionStorage.getItem(refreshKey);
+        if (saved) {
+            sessionStorage.removeItem(refreshKey);
+            if (saved === location.href && performance.getEntriesByType('navigation')[0]?.type === 'reload') refreshAddress = saved;
+        }
+    } catch { /* Scrolling before reload also works without session storage. */ }
+
+    function reloadAtTop() {
+        resetPageScroll();
+        try { sessionStorage.setItem(refreshKey, location.href); } catch { /* Optional reload marker. */ }
+        location.reload();
+    }
+
+    function keepRefreshAtTop() {
+        const controller = new AbortController();
+        const options = {capture:true, passive:true, signal:controller.signal};
+        let settleTimer, firstPostObserver;
+        const release = () => {
+            refreshAddress = null;
+            controller.abort();
+            clearTimeout(settleTimer);
+            clearTimeout(deadline);
+            firstPostObserver?.disconnect();
+        };
+        const deadline = setTimeout(release, 5000);
+        const restore = event => {
+            if (refreshAddress !== location.href) return release();
+            const content = pageScrollContent();
+            if (event?.type === 'scroll' && event.target !== document && event.target !== window && !event.target.contains?.(content)) return;
+            resetPageScroll(content);
+        };
+        const settle = () => {
+            restore();
+            if (controller.signal.aborted) return;
+            // Limit scroll correction to boot. If the first posts arrive late, correct once when they appear.
+            settleTimer = setTimeout(() => {
+                window.removeEventListener('scroll', restore, true);
+                if (pageScrollContent()) return release();
+                firstPostObserver = new MutationObserver(() => {
+                    if (pageScrollContent()) { restore(); release(); }
+                });
+                firstPostObserver.observe(document, {childList:true, subtree:true});
+            }, 1000);
+        };
+        for (const name of ['wheel', 'pointerdown', 'touchstart', 'keydown', 'click', 'pagehide', 'popstate', 'hashchange']) {
+            window.addEventListener(name, release, options);
+        }
+        window.addEventListener('urlchange', restore, options);
+        window.addEventListener('scroll', restore, options);
+        if (document.readyState === 'complete') settle();
+        else window.addEventListener('pageshow', settle, {...options, once:true});
     }
 
     function mountPageTools() {
@@ -420,7 +482,7 @@
             pageTools.setAttribute('aria-label', '页面工具');
             pageTools.innerHTML = '<button type="button" aria-label="刷新" title="刷新当前页"><span aria-hidden="true">↻</span></button>' +
                 '<button type="button" aria-label="回到顶部" title="回到顶部"><span aria-hidden="true">↑</span></button>';
-            pageTools.firstElementChild.onclick = () => location.reload();
+            pageTools.firstElementChild.onclick = reloadAtTop;
             pageTools.lastElementChild.onclick = goToPageTop;
         }
         if (header) header.insertBefore(pageTools, header.querySelector(':scope > .nav-actions'));
@@ -473,7 +535,7 @@
             }
         }
         html[data-xhr-page] :is(.bbs-home__content-list, .topic-link__list) { container-type: inline-size; }
-        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-card-actions) {
+        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-comment-count) {
             --xhr-cover: clamp(124px, 26cqi, 264px);
             --xhr-ink: #20282f;
             display: grid;
@@ -483,16 +545,16 @@
             border-bottom: 1px solid #e9edef;
             font-family: system-ui, "Microsoft YaHei", sans-serif;
         }
-        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-card-actions)::after { content: none; }
-        ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content {
+        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-comment-count)::after { content: none; }
+        ${CARD_SELECTOR}:has(> .xhr-comment-count) > .hb-cpt__bbs-list-content {
             grid-area: 1 / 1 / 8 / -1;
             display: grid; grid-template: subgrid / subgrid; align-items: start;
             min-width: 0; padding: 0; color: var(--xhr-ink);
         }
-        ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content > * {
+        ${CARD_SELECTOR}:has(> .xhr-comment-count) > .hb-cpt__bbs-list-content > * {
             grid-column: 1 / 3; min-width: 0;
         }
-        ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content {
+        ${CARD_SELECTOR}:has(> .xhr-comment-count) > .hb-cpt__bbs-list-content {
             > .bbs-list-content__header { grid-row: 1; margin-bottom: 6px; }
             > .bbs-content__game-card { grid-row: 2; }
             > .bbs-content__title {
@@ -550,32 +612,29 @@
                 .bbs-new-style-bottom__actions:has(> .bbs-new-style-bottom__like) { order: -1; margin-inline-end: 8px; }
             }
         }
-        .xhr-card-actions {
+        .xhr-comment-count {
             grid-area: 7 / 1 / 8 / 2; z-index: 1; align-self: center;
-            margin-top: 8px;
-            min-height: 26px; padding: 2px 7px; border: 0; border-radius: 4px;
-            color: #52616b; background: transparent; cursor: pointer;
-            font: 500 12px/1.4 system-ui, "Microsoft YaHei", sans-serif; white-space: nowrap;
+            margin-top: 8px; color: #66747b; cursor: text;
+            font: 400 12px/1.5 system-ui, "Microsoft YaHei", sans-serif; white-space: nowrap;
         }
-        .xhr-card-actions:hover { color: #173d38; background: #dcece6; }
-        .xhr-card-actions:focus-visible { outline: 2px solid #30796c; outline-offset: 1px; }
+        .xhr-comment-count:empty { display: none; }
         @container (max-width: 520px) {
-            html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-card-actions) {
+            html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-comment-count) {
                 --xhr-cover: clamp(88px, 30cqi, 132px); padding: 12px 2px;
             }
-            ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content > :is(.bbs-content__imgs-wrapper, .bbs-content__video_wrapper) {
+            ${CARD_SELECTOR}:has(> .xhr-comment-count) > .hb-cpt__bbs-list-content > :is(.bbs-content__imgs-wrapper, .bbs-content__video_wrapper) {
                 margin-inline-start: 10px;
             }
-            ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content {
+            ${CARD_SELECTOR}:has(> .xhr-comment-count) > .hb-cpt__bbs-list-content {
                 &:not(:has(> .bbs-content__video_wrapper)) > .bbs-content__imgs-wrapper,
                 &:not(:has(> .bbs-content__imgs-wrapper)) > .bbs-content__video_wrapper { grid-row-end: 6; }
                 > .bbs-new-style-bottom { grid-column-end: -1; }
             }
         }
-        html[data-xhr-page] ${CARD_SELECTOR}[data-xhr-comments] :is(.bbs-new-style-bottom__comment, .content-list__comment) {
+        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-comment-count) :is(.bbs-new-style-bottom__comment, .content-list__comment) {
             display: none;
         }
-        html[data-xhr-page] ${CARD_SELECTOR}[data-xhr-comments] .bbs-new-style-bottom__like { margin-inline-start: 0; }
+        html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-comment-count) .bbs-new-style-bottom__like { margin-inline-start: 0; }
     `);
 
     function getPostUrl(value) {
@@ -591,25 +650,21 @@
 
     function decorateCard(card) {
         const link = card.querySelector(cardLink);
-        let commentButton = card.querySelector(':scope > .xhr-card-actions');
+        let commentCount = card.querySelector(':scope > .xhr-comment-count');
         if (!getPostUrl(link?.getAttribute('href'))) {
-            commentButton?.remove();
-            card.removeAttribute('data-xhr-comments');
+            commentCount?.remove();
             for (const gallery of card.querySelectorAll('[data-xhr-extra]')) gallery.removeAttribute('data-xhr-extra');
             return;
         }
-        if (!commentButton) {
-            commentButton = document.createElement('button');
-            commentButton.type = 'button';
-            commentButton.className = 'xhr-card-actions';
-            commentButton.dataset.xhrAction = 'comments';
-            card.append(commentButton);
+        if (!commentCount) {
+            commentCount = document.createElement('span');
+            commentCount.className = 'xhr-comment-count';
+            card.append(commentCount);
         }
         const countText = link.querySelector('.bbs-new-style-bottom__comment, .content-list__comment')?.textContent.trim();
         const count = countText?.match(/^[\d,.]+[万千wWkK]?\+?$/)?.[0];
-        const label = count ? '评论 ' + count : '评论';
-        if (commentButton.textContent !== label) commentButton.textContent = label;
-        card.toggleAttribute('data-xhr-comments', !!count);
+        const label = count ? '评论 ' + count : '';
+        if (commentCount.textContent !== label) commentCount.textContent = label;
 
         const photos = link.querySelector(':scope > .bbs-content__imgs-wrapper');
         if (!photos) return;
@@ -907,7 +962,7 @@
                 startupStyleInstalled = true;
             }
         } else delete document.documentElement.dataset.xhrPage;
-        pendingComments = pageType === 'post' && location.hash === commentHash;
+        pendingComments = pageType === 'post' && location.hash === commentHash && location.href !== refreshAddress;
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
         if (pageType) mountPageTools();
@@ -985,14 +1040,6 @@
         }
         // A native link or button may start a newer site navigation of its own.
         if (target.closest('a, button')) navigationAttempt++;
-        if (!target.closest('[data-xhr-action="comments"], .bbs-new-style-bottom__comment, .content-list__comment')) return;
-        const link = target.closest(CARD_SELECTOR)?.querySelector(cardLink);
-        const url = getPostUrl(link?.getAttribute('href'));
-        if (!url) return;
-        event.preventDefault();
-        event.stopPropagation();
-        url.hash = commentHash;
-        if (!useSiteRouter(url)) location.assign(url.href);
     }, true);
 
     const observer = new MutationObserver(records => {
@@ -1037,4 +1084,5 @@
         onNavigation();
     });
     onNavigation();
+    if (refreshAddress) keepRefreshAtTop();
 })();

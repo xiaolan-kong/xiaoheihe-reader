@@ -87,7 +87,7 @@ function card(id) {
         <div class="bbs-new-style-bottom"><div class="bbs-new-style-bottom__main-row">
         <span class="bbs-new-style-bottom__rich">社区</span><span class="bbs-new-style-bottom__spacer"></span>
         <div class="bbs-new-style-bottom__actions"><span class="bbs-new-style-bottom__comment">12</span>
-        <span class="bbs-new-style-bottom__like">0</span></div></div></div></a></div>`;
+        <span class="bbs-new-style-bottom__like" onclick="event.preventDefault();this.textContent='1'">0</span></div></div></div></a></div>`;
 }
 
 
@@ -139,7 +139,7 @@ async function mockCommunity(page, {loading = false} = {}) {
 }
 
 async function assertLikeBesideComments(card) {
-    const comments = await card.getByRole('button', {name:/^评论/}).boundingBox();
+    const comments = await card.locator('.xhr-comment-count').boundingBox();
     const like = await card.locator('.bbs-new-style-bottom__like').boundingBox();
     const gap = like.x - comments.x - comments.width;
     assert.ok(gap >= 0 && gap <= 16, '点赞与评论的横向间距 ' + gap);
@@ -155,7 +155,7 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
         await page.setViewportSize({width, height:720});
         await page.goto(home);
         const firstCard = page.locator('.bbs-home__content-item').first();
-        await firstCard.getByRole('button', {name:'评论 12'}).waitFor();
+        await firstCard.getByText('评论 12', {exact:true}).waitFor();
         assert.equal(await page.locator('[data-xhr-action="preview"], #xhr-preview').count(), 0);
         assert.equal(await page.locator('.cpt-right-side').isVisible(), false);
         await assertLikeBesideComments(firstCard);
@@ -182,21 +182,36 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
         const listing = page.locator('.bbs-home__content-list');
         await listing.evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(202));
         const appended = listing.locator('.bbs-home__content-item').last();
-        await appended.locator('.bbs-new-style-bottom__comment').evaluate(el => { el.firstChild.data = '18'; });
-        await appended.getByRole('button', {name:'评论 18'}).waitFor();
-        await appended.getByRole('button', {name:'评论 18'}).click();
-        await page.waitForURL('**/link/202#xhr-comments');
-        await page.waitForFunction(() => document.querySelector('.link-comment')?.getBoundingClientRect().top < innerHeight);
+        const sourceCount = appended.locator('.bbs-new-style-bottom__comment');
+        const count = appended.locator('.xhr-comment-count');
+        await sourceCount.evaluate(el => { el.firstChild.data = '0'; });
+        await appended.getByText('评论 0', {exact:true}).waitFor();
+        await sourceCount.evaluate(el => { el.firstChild.data = '评论'; });
+        await count.waitFor({state:'hidden'});
+        await sourceCount.evaluate(el => { el.firstChild.data = '18'; });
+        await appended.getByText('评论 18', {exact:true}).waitFor();
+        assert.ok(await count.evaluate(el => !el.closest('a,button,[role=button],[role=link]') && el.tabIndex === -1));
+        await count.hover();
+        assert.equal(await count.evaluate(el => getComputedStyle(el).cursor), 'text');
+        await count.click();
+        assert.equal(page.url(), home);
+        await appended.locator('.bbs-new-style-bottom__like').click();
+        assert.equal(await appended.locator('.bbs-new-style-bottom__like').textContent(), '1');
+        assert.equal(page.url(), home);
+        await appended.getByRole('heading', {name:'标题 202'}).click();
+        await page.waitForURL('**/link/202');
         assert.equal(await page.locator('.cpt-right-side').isVisible(), false);
         const jump = await page.getByRole('button', {name:'看评论'}).boundingBox();
         const share = await page.getByRole('button', {name:'分享'}).boundingBox();
         assert.ok(Math.abs(jump.y + jump.height / 2 - share.y - share.height / 2) <= 2);
+        await page.getByRole('button', {name:'看评论'}).click();
+        await page.waitForFunction(() => document.querySelector('.link-comment')?.getBoundingClientRect().top < innerHeight);
         await page.evaluate(() => window.scrollTo(0, 250));
         assert.ok(await page.evaluate(() => scrollY > 0));
         await page.getByRole('group', {name:'页面工具'}).getByRole('button', {name:'回到顶部'}).click();
         await page.waitForFunction(() => scrollY === 0);
         await page.goto(home);
-        await firstCard.getByRole('button', {name:'评论 12'}).waitFor();
+        await firstCard.getByText('评论 12', {exact:true}).waitFor();
         if (width === 1400) {
             const image = await firstCard.locator('.bbs-content__image img').first().boundingBox();
             await page.mouse.click(image.x + image.width / 2, image.y + image.height / 2);
@@ -396,10 +411,10 @@ test('可设置常用板块，刷新后保留，目录失败时仍可取消', as
     await saved.waitFor({state:'detached'});
 });
 
-test('评论直达和转换后的正文链接走站内路由，保留评论定位', async t => {
+test('带评论锚点的旧网址保留定位，转换后的正文链接走站内路由', async t => {
     const page = await testPage(t);
     await mockCommunity(page);
-    await page.goto(home);
+    await page.goto(site + '/app/bbs/link/101#xhr-comments');
     await page.evaluate(() => {
         const app = document.querySelector('#app');
         const router = {
@@ -414,8 +429,6 @@ test('评论直达和转换后的正文链接走站内路由，保留评论定�
         app.__vue_app__ = {config:{globalProperties:{$router:router}}};
         document.documentElement.dataset.navigationMarker = 'original';
     });
-    await page.locator('.bbs-home__content-item').first().getByRole('button', {name:'评论 12'}).click();
-    await page.waitForURL(site + '/app/bbs/link/101#xhr-comments');
     await page.waitForFunction(() => document.querySelector('.link-comment')?.getBoundingClientRect().top < innerHeight);
     assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
     await page.locator('.post__content').evaluate(article => {
@@ -439,8 +452,11 @@ test('公开首页三档布局、板块同文档导航与历史、刷新及回�
         if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
     });
     await page.goto(home, {waitUntil:'domcontentloaded'});
-    const firstCard = page.locator('.bbs-home__content-item').filter({has:page.locator('.bbs-new-style-bottom__like')}).first();
-    await firstCard.getByRole('button', {name:/^评论/}).waitFor({timeout:45000});
+    const firstCard = page.locator('.bbs-home__content-item').filter({has:page.locator('.bbs-new-style-bottom__like')})
+        .filter({has:page.locator('.xhr-comment-count:not(:empty)')}).first();
+    await firstCard.locator('.xhr-comment-count').waitFor({timeout:45000});
+    await firstCard.locator('.xhr-comment-count').click();
+    assert.equal(page.url(), home);
     await nav.locator('a').filter({hasText:'Steam'}).first().waitFor({state:'attached', timeout:30000});
     const side = page.locator('#page-bbs-community .cpt-right-side');
     assert.equal(await side.isVisible(), false);
@@ -468,8 +484,10 @@ test('公开首页三档布局、板块同文档导航与历史、刷新及回�
     await firstPost.waitFor({timeout:45000});
     assert.equal(documents, initialLoads, '从首页切到板块不应重新请求主文档');
     assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
-    const boardCard = feed.locator('.topic-link__item').filter({has:page.locator('.bbs-new-style-bottom__like')}).first();
-    await boardCard.getByRole('button', {name:/^评论/}).waitFor();
+    const boardCard = feed.locator('.topic-link__item').filter({has:page.locator('.bbs-new-style-bottom__like')})
+        .filter({has:page.locator('.xhr-comment-count:not(:empty)')}).first();
+    await boardCard.locator('.xhr-comment-count').click();
+    assert.equal(page.url(), site + boardPath);
     for (const width of [390, 1400]) {
         await page.setViewportSize({width, height:900});
         const box = await boardCard.boundingBox();
