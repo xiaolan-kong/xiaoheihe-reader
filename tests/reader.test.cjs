@@ -38,16 +38,15 @@ async function testPage(t) {
 function card(id) {
     const pictures = [1, 2, 3, 4].map(n =>
         `<div class="bbs-content__image"><img src="/image-${n}.svg"></div>`).join('');
-    return `<div class="bbs-home__content-item"><a class="hb-cpt__bbs-list-content" href="/app/bbs/link/${id}">
+    return `<div class="bbs-home__content-item hb-bbs-home__feed-splitline"><a class="hb-cpt__bbs-list-content hb-cpt__bbs-content" href="/app/bbs/link/${id}">
+        <div class="bbs-list-content__header"><span class="header__user">作者</span></div>
         <h2 class="bbs-content__title">标题 ${id}</h2><p class="bbs-content__content">摘要 ${id}</p>
         <div class="bbs-content__imgs-wrapper">${pictures}<span class="bbs-content__image-cnt">共4张</span></div>
-        <span class="content-list__comment">12</span></a></div>`;
+        <div class="bbs-new-style-bottom"><div class="bbs-new-style-bottom__main-row">社区
+        <span class="bbs-new-style-bottom__comment">12</span></div></div></a></div>`;
 }
 
-test('推荐栏开关、动态卡片、正文与图片预览、评论入口', async t => {
-    const page = await testPage(t);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+async function mockCommunity(page, listing = card(101)) {
     await page.route(site + '/**', route => {
         const pathname = new URL(route.request().url()).pathname;
         if (pathname.endsWith('.svg')) return route.fulfill({ contentType: 'image/svg+xml',
@@ -55,14 +54,25 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
         const id = pathname.split('/').pop();
         const content = id === '303' ? '<iframe title="安全验证" src="about:blank"></iframe>' :
             pathname === '/app/bbs/home' ?
-            `<div id="page-bbs-community"><div class="content"><main class="list">${card(101)}</main>
+            `<div id="page-bbs-community"><div class="content"><main class="list"><div class="bbs-home__content-list">${listing}</div></main>
              <aside class="cpt-right-side">热门社区</aside></div></div>` :
             `<div id="page-bbs-link" class="layout-normal"><div class="content"><div class="list">
-             <header class="page-header--right"></header><article class="post__content" style="min-height:1300px">
-             完整正文 ${id}</article><div class="link-comment">全部评论</div></div>
+             <header class="hb-bbs-link__header"><span>作者</span><div class="page-header--right">
+             <button class="page-header__share-btn" aria-label="分享"></button></div></header>
+             <article class="post__content"><p>完整正文 ${id}</p><img src="/image-1.svg" alt="正文配图">
+             <p style="margin-top:1100px">正文末段 ${id}</p></article><div class="link-comment">全部评论</div></div>
              <aside class="cpt-right-side">相似内容</aside></div></div>`;
-        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + content });
+        const style = '<style>.hb-bbs-link__header{display:flex}.page-header--right{margin-left:auto}' +
+            '.page-header__share-btn{display:block;width:16px;height:16px}</style>';
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + style + content });
     });
+}
+
+test('推荐栏开关、动态卡片、正文与图片预览、评论入口', async t => {
+    const page = await testPage(t);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await mockCommunity(page);
     await page.goto(home);
     const side = page.locator('.cpt-right-side');
     const preview = page.locator('[data-xhr-action="preview"]');
@@ -72,10 +82,11 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
     await page.reload();
     assert.equal(await side.isVisible(), true);
     await page.evaluate(() => window.toggleReaderSidebar());
-    await page.locator('main').evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(202));
+    const listing = page.locator('.bbs-home__content-list');
+    await listing.evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(202));
     await preview.nth(1).waitFor();
     assert.equal(await preview.count(), 2);
-    await page.locator('.content-list__comment').nth(1).evaluate(el => { el.firstChild.data = '18'; });
+    await page.locator('.bbs-new-style-bottom__comment').nth(1).evaluate(el => { el.firstChild.data = '18'; });
     await page.getByRole('button', { name: '评论 18' }).waitFor();
     assert.equal(await page.locator('[data-xhr-extra]').first().getAttribute('data-xhr-extra'), '+1');
     await page.locator('.bbs-content__image img').nth(1).click();
@@ -88,12 +99,12 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
         await preview.nth(index).click();
         await page.locator('dialog iframe:not([data-loading])').waitFor();
         const article = page.frameLocator('dialog iframe').locator('.post__content');
-        assert.equal((await article.innerText()).trim(), '完整正文 ' + id);
+        assert.match(await article.innerText(), new RegExp('完整正文 ' + id + '[\\s\\S]*正文末段 ' + id + '$'));
         await page.getByRole('button', { name: '关闭预览' }).click();
         await page.locator('dialog').waitFor({ state: 'detached' });
         assert.equal(await preview.nth(index).evaluate(el => el === document.activeElement), true);
     }
-    await page.locator('main').evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(303));
+    await listing.evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(303));
     await preview.nth(2).click();
     await page.locator('dialog[data-xhr-result="verification"]').waitFor();
     assert.match(await page.locator('dialog .xhr-note').innerText(), /摘要 303/);
@@ -108,10 +119,88 @@ test('推荐栏开关、动态卡片、正文与图片预览、评论入口', as
     assert.deepEqual(errors, []);
 });
 
+test('宽窄窗口读到图文末段、关闭原位续刷、详情与分享同排', async t => {
+    const page = await testPage(t);
+    const cards = Array.from({ length: 20 }, (_, i) => card(800 + i)).join('');
+    await mockCommunity(page, cards);
+    const target = page.locator('.bbs-home__content-item').filter({ hasText: '标题 810' });
+    const preview = target.getByRole('button', { name: '预览' });
+    const comments = target.getByRole('button', { name: '评论 12' });
+    const position = () => target.evaluate(el => [
+        Math.round(el.getBoundingClientRect().top), el.closest('main').scrollTop, window.scrollY
+    ]);
+    for (const width of [1400, 390]) {
+        await page.setViewportSize({ width, height: 720 });
+        await page.goto(home);
+        await page.locator('main').evaluate(el => {
+            el.style.height = '70vh';
+            el.style.overflowY = 'auto';
+        });
+        await preview.scrollIntoViewIfNeeded();
+        const start = await position();
+        assert.ok(start[1] > 0, '预览应从列表中段打开');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '列表超出窗口');
+        const previewBox = await preview.boundingBox();
+        const commentBox = await comments.boundingBox();
+        assert.ok(Math.abs(previewBox.y + previewBox.height / 2 - commentBox.y - commentBox.height / 2) <= 2,
+            '卡片预览、评论应当在同一行');
+        assert.ok(previewBox.x + previewBox.width <= commentBox.x || commentBox.x + commentBox.width <= previewBox.x,
+            '卡片按钮不应互相遮挡');
+        await preview.click();
+        const frame = page.frameLocator('dialog iframe:not([data-loading])');
+        const lastParagraph = frame.getByText('正文末段 810', { exact: true });
+        await lastParagraph.scrollIntoViewIfNeeded();
+        const tail = await lastParagraph.boundingBox();
+        const frameBox = await page.locator('dialog iframe').boundingBox();
+        assert.ok(tail.y >= frameBox.y && tail.y + tail.height <= frameBox.y + frameBox.height + 1,
+            '预览应能滚到底并读到原帖末段');
+        assert.equal(await frame.getByAltText('正文配图').isVisible(), true);
+        const close = page.getByRole('button', { name: '关闭预览' });
+        const closeBox = await close.boundingBox();
+        assert.ok(closeBox.x >= 0 && closeBox.x + closeBox.width <= width, '关闭按钮应可触及');
+        await close.click();
+        await page.locator('dialog').waitFor({ state: 'detached' });
+        assert.deepEqual(await position(), start, '关闭应保留原卡片和列表滚动位置');
+        await preview.hover();
+        await page.mouse.wheel(0, 320);
+        await page.waitForFunction(before => document.querySelector('main').scrollTop > before, start[1]);
+        if (width === 1400) {
+            const previousLink = page.getByRole('link').filter({ hasText: '标题 809' });
+            await previousLink.evaluate(el => el.insertAdjacentHTML('beforeend',
+                '<div class="bbs-content__forward-wrapper"><img alt="" width="96" style="display:block;height:auto"></div>'));
+            await preview.scrollIntoViewIfNeeded();
+            const beforeLoad = await position();
+            await preview.click();
+            await page.locator('dialog iframe:not([data-loading])').waitFor();
+            const growth = await previousLink.locator('.bbs-content__forward-wrapper img').evaluate(async img => {
+                const before = img.getBoundingClientRect().height;
+                img.src = '/delayed.svg';
+                await img.decode();
+                return img.getBoundingClientRect().height - before;
+            });
+            assert.ok(growth >= 48, '前一帖应因图片到达而明显变高');
+            await page.getByRole('button', { name: '关闭预览' }).click();
+            await page.locator('dialog').waitFor({ state: 'detached' });
+            const afterLoad = await position();
+            t.diagnostic(`上方图片迟到后增加 ${growth}px；关窗前后同一帖距视口顶部 ${beforeLoad[0]} → ${afterLoad[0]}px`);
+            assert.ok(Math.abs(afterLoad[0] - beforeLoad[0]) <= 2, '前一帖变高时，关闭预览后当前帖仍应原位');
+        }
+        await page.goto(site + '/app/bbs/link/810');
+        const jump = await page.getByRole('button', { name: '看评论' }).boundingBox();
+        const share = await page.getByRole('button', { name: '分享' }).boundingBox();
+        assert.ok(Math.abs(jump.y + jump.height / 2 - share.y - share.height / 2) <= 2,
+            '详情的看评论、分享应当在同一行');
+        assert.ok(jump.x + jump.width <= share.x && share.x + share.width <= width,
+            '详情两个入口应独立可点且可见');
+        t.diagnostic(`${width}px：末段可见，关闭前后卡片距视口顶部 ${start[0]}px，列表已继续滚动`);
+    }
+});
+
 test('公开小黑盒首页、原帖预览和进入评论', { skip: !process.env.XHR_LIVE }, async t => {
     const page = await testPage(t);
     await page.goto(home, { waitUntil: 'domcontentloaded' });
-    const preview = page.locator('[data-xhr-action="preview"]').first();
+    const firstCard = page.locator('.bbs-home__content-item').filter({ has: page.getByRole('button', { name: '预览' }) }).first();
+    const preview = firstCard.getByRole('button', { name: '预览' });
     await preview.waitFor({ timeout: 45000 });
     const sidebar = page.locator('#page-bbs-community .cpt-right-side');
     assert.equal(await sidebar.count(), 1);
@@ -123,6 +212,16 @@ test('公开小黑盒首页、原帖预览和进入评论', { skip: !process.env
     const normal = (await list.boundingBox()).width;
     assert.ok(wide > normal, '隐藏右栏后列表应当变宽');
     await page.evaluate(() => window.toggleReaderSidebar());
+    for (const width of [390, 900, 1400]) {
+        await page.setViewportSize({ width, height: 900 });
+        const controls = firstCard.getByRole('button', { name: /^评论/ });
+        const previewBox = await preview.boundingBox();
+        const commentsBox = await controls.boundingBox();
+        const cardBox = await firstCard.boundingBox();
+        t.diagnostic(`实站 ${width}px：帖子宽 ${Math.round(cardBox.width)}px，预览/评论入口纵坐标 ${Math.round(previewBox.y)}/${Math.round(commentsBox.y)}px`);
+        assert.ok(Math.abs(previewBox.y - commentsBox.y) <= 2);
+        assert.ok(previewBox.x >= 0 && commentsBox.x + commentsBox.width <= width, '操作入口应在窗口内');
+    }
     await preview.click();
     await page.locator('dialog[data-xhr-result]').waitFor({ timeout: 30000 });
     const result = await page.locator('dialog').getAttribute('data-xhr-result');

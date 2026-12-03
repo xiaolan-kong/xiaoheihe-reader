@@ -1,6 +1,6 @@
 {
   "name": "xiaoheihe-reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "小黑盒社区桌面阅读与帖子预览用户脚本",
   "scripts": {
