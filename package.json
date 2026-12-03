@@ -1,0 +1,13 @@
+{
+  "name": "xiaoheihe-reader",
+  "version": "0.1.0",
+  "private": true,
+  "description": "小黑盒社区桌面阅读与帖子预览用户脚本",
+  "scripts": {
+    "check": "node --check xiaoheihe-reader.user.js",
+    "test": "node --test tests/reader.test.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}
