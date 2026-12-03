@@ -17,6 +17,7 @@ async function testPage(t) {
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     await page.addInitScript({ content: `
         if (window === top && location.origin === '${site}') {
+            window.unsafeWindow = window;
             window.GM_info = { script: { version: '${require('../package.json').version}' } };
             window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(key)) ?? fallback;
             window.GM_setValue = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -95,7 +96,7 @@ const directoryUrl = 'https://api.xiaoheihe.cn/bbs/app/topic/categories';
 const directory = [{name:'游戏', children:[{topic_id:425422, name:'Steam', valid:1}]},
     {name:'盒友之家', children:[{topic_id:18745, name:'数码硬件', valid:1}]}];
 
-async function mockCommunity(page) {
+async function mockCommunity(page, {loading = false} = {}) {
     await page.route(directoryUrl + '**', route => route.fulfill({
         contentType:'application/json', headers:{'access-control-allow-origin':'*'},
         body:JSON.stringify({status:'ok', result:{categories:directory}}),
@@ -109,7 +110,8 @@ async function mockCommunity(page) {
         if (pathname === '/app/bbs/home') {
             const cards = Array.from({length:12}, (_, i) => card(101 + i)).join('');
             content = '<section id="page-bbs-community"><div class="content"><main class="list"><div class="hb-bbs-home">' +
-                '<div class="bbs-home__topic-list-wrapper"><button class="bbs-home__topic-item"><p class="bbs-home__topic-name">Steam</p></button></div>' +
+                '<div class="bbs-home__topic-list-wrapper"><button class="bbs-home__topic-item"><p class="bbs-home__topic-name">Steam</p></button>' +
+                '<button class="bbs-home__topic-item" onclick="location.assign(\'/app/topic/link/7792\')">临时板块</button></div>' +
                 '<div class="bbs-home__content-list">' + cards + '</div></div></main><aside class="cpt-right-side">热门社区</aside></div></section>';
         } else if (pathname.startsWith('/app/topic/link/')) {
             const baseId = id === '425422' ? 301 : 501;
@@ -131,7 +133,8 @@ async function mockCommunity(page) {
             '.bbs-new-style-bottom__main-row,.bbs-new-style-bottom__actions{display:flex;align-items:center}' +
             '.bbs-new-style-bottom__spacer{flex:1}.bbs-new-style-bottom__like{margin-left:14px}</style>';
         const header = '<nav class="nav"><div class="nav-content"><a>小黑盒</a><div class="nav-actions"><button>个人中心</button></div></div></nav>';
-        return route.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html>' + style + '<div id="app">' + header + content + '</div>' });
+        const loader = loading ? '<style>.website-loading{position:fixed;inset:0;z-index:99999;background:#000}</style><div class="website-loading"></div>' : '';
+        return route.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html>' + style + '<div id="app">' + loader + header + content + '</div>' });
     });
 }
 
@@ -282,10 +285,91 @@ test('目录不可用时保留首页已有板块入口和板块页的返回入�
     await page.route(directoryUrl + '**', route => route.abort());
     await page.goto(home);
     await boardNavigation(page).getByText('板块目录暂未载入').waitFor();
-    await page.locator('.bbs-home__topic-item').waitFor();
+    await page.locator('.bbs-home__topic-item').first().waitFor();
     await page.goto(site + boardPath);
     await chooseBoard(page, '推荐首页');
     await page.waitForURL(home);
+});
+
+test('首次加载、主动刷新及普通链接回退时保留原站加载层并去掉黑底', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page, {loading:true});
+    await page.addInitScript(() => {
+        // Sample before the test GM_addStyle shim flushes any styles deferred to DOMContentLoaded.
+        window.addEventListener('DOMContentLoaded', () => {
+            const loader = document.querySelector('.website-loading');
+            if (loader) loader.dataset.startupColor = getComputedStyle(loader).backgroundColor;
+        }, {capture:true, once:true});
+    });
+    async function finishLoading() {
+        const loader = page.locator('.website-loading');
+        const background = await loader.evaluate(el => {
+            if (document.elementFromPoint(innerWidth / 2, innerHeight / 2) !== el) return null;
+            return getComputedStyle(el).backgroundColor;
+        });
+        const rgb = background?.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+        assert.ok(rgb?.slice(1).every(component => Number(component) > 210), '应保留可阻挡点击的浅色不透明加载层，实际为 ' + background);
+        assert.equal(await loader.getAttribute('data-startup-color'), background, '启动底色不能等页面加载完成再修正');
+        // Simulate the site completing its own load before operating the page underneath.
+        await loader.evaluate(el => el.remove());
+    }
+    await page.goto(home);
+    await finishLoading();
+    await chooseBoard(page, 'Steam');
+    await page.waitForURL(site + boardPath);
+    await finishLoading();
+    await Promise.all([page.waitForEvent('domcontentloaded'),
+        page.getByRole('group', {name:'页面工具'}).getByRole('button', {name:'刷新', exact:true}).click()]);
+    await finishLoading();
+    await page.goto(site + '/unrelated');
+    assert.equal(await page.locator('.website-loading').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+});
+
+test('快速点选只接受当前路由的硬跳兜底，保留修饰键与原站临时板块入口', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page);
+    await page.goto(home);
+    const nav = boardNavigation(page);
+    const steam = nav.locator('.xhr-home-boards').getByRole('link', {name:'Steam', exact:true});
+    await steam.waitFor();
+    await page.evaluate(() => {
+        window.routeAttempts = [];
+        document.querySelector('#app').__vue_app__ = {config:{globalProperties:{$router:{
+            resolve: path => ({href:path, fullPath:path, path, matched:[{path:'/app/topic/link/:id'}]}),
+            push: path => new Promise((resolve, reject) => window.routeAttempts.push({path, resolve, reject})),
+        }}}};
+    });
+    // Observe whether the script left the browser's default action available, then cancel it in this test.
+    const modified = await steam.evaluate(link => ['ctrl', 'middle'].map(mode => {
+        let handled;
+        const type = mode === 'middle' ? 'auxclick' : 'click';
+        window.addEventListener(type, event => {
+            handled = event.defaultPrevented;
+            event.preventDefault();
+        }, {once:true});
+        link.dispatchEvent(new MouseEvent(type, {bubbles:true, cancelable:true, ctrlKey:mode === 'ctrl', button:mode === 'middle' ? 1 : 0}));
+        return handled;
+    }));
+    assert.deepEqual(modified, [false, false]);
+    assert.equal(await steam.getAttribute('href'), boardPath);
+    assert.equal(await page.evaluate(() => window.routeAttempts.length), 0);
+    await steam.click();
+    await chooseBoard(page, '数码硬件');
+    assert.deepEqual(await page.evaluate(() => window.routeAttempts.map(call => call.path)), [boardPath, '/app/topic/link/18745']);
+    // A delayed exception from a superseded click and a guard result must not trigger a full-page navigation.
+    await page.evaluate(() => {
+        window.routeAttempts[1].resolve({type:4});
+        window.routeAttempts[0].reject(Error('superseded'));
+    });
+    assert.equal(page.url(), home);
+    await chooseBoard(page, 'Steam');
+    await page.evaluate(() => window.routeAttempts.at(-1).reject(Error('router failed')));
+    await page.waitForURL(site + boardPath);
+    await page.getByText('标题 301', {exact:true}).waitFor();
+    await page.goto(home);
+    await nav.getByRole('button', {name:'临时板块', exact:true}).click();
+    await page.waitForURL(site + '/app/topic/link/7792');
+    await page.getByText('标题 501', {exact:true}).waitFor();
 });
 
 test('可设置常用板块，刷新后保留，目录失败时仍可取消', async t => {
@@ -311,10 +395,49 @@ test('可设置常用板块，刷新后保留，目录失败时仍可取消', as
     await nav.getByRole('button', {name:'完成设置'}).click();
     await saved.waitFor({state:'detached'});
 });
-test('公开首页三档布局与实际 Steam 版块的帖子、刷新及回顶', {skip:!process.env.XHR_LIVE}, async t => {
+
+test('评论直达和转换后的正文链接走站内路由，保留评论定位', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page);
+    await page.goto(home);
+    await page.evaluate(() => {
+        const app = document.querySelector('#app');
+        const router = {
+            resolve: path => ({path, href:path, fullPath:path, matched:[{path:'/app/bbs/link/:id'}]}),
+            async push(path) {
+                const next = new DOMParser().parseFromString(await (await fetch(path)).text(), 'text/html');
+                history.pushState({}, '', path);
+                app.querySelector('#page-bbs-community, #page-bbs-link').replaceWith(next.querySelector('#page-bbs-link'));
+                window.dispatchEvent(new Event('urlchange'));
+            },
+        };
+        app.__vue_app__ = {config:{globalProperties:{$router:router}}};
+        document.documentElement.dataset.navigationMarker = 'original';
+    });
+    await page.locator('.bbs-home__content-item').first().getByRole('button', {name:'评论 12'}).click();
+    await page.waitForURL(site + '/app/bbs/link/101#xhr-comments');
+    await page.waitForFunction(() => document.querySelector('.link-comment')?.getBoundingClientRect().top < innerHeight);
+    assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
+    await page.locator('.post__content').evaluate(article => {
+        const link = document.createElement('a');
+        link.setAttribute('href', 'heybox://' + encodeURIComponent(JSON.stringify({linkid:102})));
+        link.textContent = '相关原帖';
+        article.prepend(link);
+    });
+    await page.getByRole('link', {name:'相关原帖'}).and(page.locator('a[data-xhr-web-link]')).click();
+    await page.waitForURL(site + '/app/bbs/link/102');
+    await page.getByText('完整正文 102', {exact:true}).waitFor();
+    assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
+});
+
+test('公开首页三档布局、板块同文档导航与历史、刷新及回顶', {skip:!process.env.XHR_LIVE}, async t => {
     const page = await testPage(t);
     const nav = boardNavigation(page);
     const pageTools = page.getByRole('group', {name:'页面工具'});
+    let documents = 0;
+    page.on('request', request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+    });
     await page.goto(home, {waitUntil:'domcontentloaded'});
     const firstCard = page.locator('.bbs-home__content-item').filter({has:page.locator('.bbs-new-style-bottom__like')}).first();
     await firstCard.getByRole('button', {name:/^评论/}).waitFor({timeout:45000});
@@ -332,11 +455,19 @@ test('公开首页三档布局与实际 Steam 版块的帖子、刷新及回顶'
         if (width === 1400) assert.ok(listTabs.x + listTabs.width <= box.x + 1);
         t.diagnostic('首页 ' + width + 'px：板块导航宽 ' + Math.round(listTabs.width) + 'px、帖子宽 ' + Math.round(box.width) + 'px');
     }
+    const initialLoads = documents;
+    await nav.getByRole('button', {name:'设置常用板块'}).click();
+    await nav.getByRole('searchbox', {name:'查找板块'}).fill('数码硬件');
+    await nav.getByRole('checkbox', {name:'数码硬件', exact:true}).check();
+    await nav.getByRole('button', {name:'完成设置'}).click();
+    await page.evaluate(() => { document.documentElement.dataset.navigationMarker = 'original'; });
     await chooseBoard(page, 'Steam');
     await page.waitForURL('**' + boardPath);
     const feed = page.locator('#page-topic-link .topic-link__list');
     const firstPost = feed.locator('.topic-link__item > a.hb-cpt__bbs-list-content').first();
     await firstPost.waitFor({timeout:45000});
+    assert.equal(documents, initialLoads, '从首页切到板块不应重新请求主文档');
+    assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
     const boardCard = feed.locator('.topic-link__item').filter({has:page.locator('.bbs-new-style-bottom__like')}).first();
     await boardCard.getByRole('button', {name:/^评论/}).waitFor();
     for (const width of [390, 1400]) {
@@ -358,8 +489,30 @@ test('公开首页三档布局与实际 Steam 版块的帖子、刷新及回顶'
     assert.equal(await page.getByRole('button', {name:'回到顶部'}).count(), 1);
     await pageTools.getByRole('button', {name:'回到顶部'}).click();
     await page.waitForFunction(() => document.scrollingElement.scrollTop <= 1);
+    const steamPosts = await feed.locator('.topic-link__item > a[href]').evaluateAll(links => links.map(link => link.href));
+    const pinned = nav.locator('.xhr-pins-links').getByRole('link', {name:'数码硬件', exact:true});
+    const hardwarePath = await pinned.getAttribute('href');
+    await pinned.click();
+    await page.waitForURL(site + hardwarePath);
+    await page.waitForFunction(previous => [...document.querySelectorAll('#page-topic-link .topic-link__item > a[href]')]
+        .some(link => !previous.includes(link.href)), steamPosts, {timeout:45000});
+    await page.goBack();
+    await page.waitForURL(site + boardPath);
+    await nav.locator('a[aria-current="page"]').filter({hasText:'Steam'}).first().waitFor();
+    await firstPost.waitFor({timeout:45000});
+    await chooseBoard(page, '推荐首页');
+    await page.waitForURL(home);
+    await firstCard.waitFor({timeout:45000});
+    await page.goBack();
+    await page.waitForURL(site + boardPath);
+    await firstPost.waitFor({timeout:45000});
+    assert.equal(documents, initialLoads, '固定板块、切板和前后历史应沿用同一文档');
+    assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
     await Promise.all([page.waitForEvent('domcontentloaded'), pageTools.getByRole('button', {name:'刷新',exact:true}).click()]);
     await firstPost.waitFor({timeout:45000});
     assert.equal(new URL(page.url()).pathname, boardPath);
-    t.diagnostic('Steam 有原站帖子 ' + await feed.locator('.topic-link__item > a.hb-cpt__bbs-list-content').count() + ' 篇，刷新保留板块，回顶后文档偏移为零');
+    assert.equal(documents, initialLoads + 1, '主动刷新只重载一次原站主文档');
+    assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), null);
+    t.diagnostic('切板、回首页和浏览器后退共新增 0 次主文档请求；主动刷新新增 1 次，Steam 有原站帖子 ' +
+        await feed.locator('.topic-link__item > a.hb-cpt__bbs-list-content').count() + ' 篇');
 });

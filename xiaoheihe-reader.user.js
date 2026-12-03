@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.0
+// @version      0.5.1
 // @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
@@ -12,6 +12,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @grant        window.onurlchange
 // ==/UserScript==
 
@@ -110,7 +111,7 @@
         return groups;
     }
 
-    function mountPinnedBoards(list, currentID) {
+    function mountPinnedBoards(list) {
         const section = document.createElement('section');
         section.className = 'xhr-pinned-boards';
         section.innerHTML = `<div class="xhr-pins-head"><strong>常用板块</strong>
@@ -131,7 +132,7 @@
             links.replaceChildren();
             for (const board of pins.values()) {
                 const link = boardLink(board);
-                if (board.topic_id === currentID) link.setAttribute('aria-current', 'page');
+                if (link.pathname === location.pathname.replace(/\/$/, '')) link.setAttribute('aria-current', 'page');
                 links.append(link);
             }
         }
@@ -178,10 +179,41 @@
         };
     }
 
+    function revealCurrentBoard(nav) {
+        const active = nav.querySelector('.xhr-board-items [aria-current="page"]');
+        const scroller = active?.parentElement;
+        if (!scroller?.clientHeight) return;
+        const item = active.getBoundingClientRect(), bounds = scroller.getBoundingClientRect();
+        if (item.bottom > bounds.bottom) scroller.scrollTop += item.bottom - bounds.bottom + 4;
+        else if (item.top < bounds.top) scroller.scrollTop += item.top - bounds.top - 4;
+    }
+
+    function selectCurrentBoard(nav) {
+        const href = '/app/topic/link/' + location.pathname.split('/').filter(Boolean).at(-1);
+        nav.querySelectorAll('[aria-current="page"]').forEach(link => link.removeAttribute('aria-current'));
+        const matches = [...nav.querySelectorAll(`.xhr-board-items a[href="${href}"]`)];
+        const selected = matches.find(link => link.closest('details').open)
+            || matches.find(link => link.closest('details').querySelector('summary').textContent !== '推荐') || matches[0];
+        const pinned = nav.querySelector(`.xhr-pins-links a[href="${href}"]`);
+        pinned?.setAttribute('aria-current', 'page');
+        if (selected) {
+            selected.setAttribute('aria-current', 'page');
+            selected.closest('details').open = true;
+            requestAnimationFrame(() => revealCurrentBoard(nav));
+        } else if (!nav.querySelector('details[open]')) {
+            nav.querySelector('details')?.setAttribute('open', '');
+        }
+        nav.querySelector('.xhr-board-picker').textContent = ((selected || pinned)?.textContent || '板块') + ' ▾';
+    }
+
     function mountBoardNav() {
         if (!isFeedPage()) return;
         const host = document.querySelector(pageType === 'board' ? '#page-topic-link > .topic-link__content' : '#page-bbs-community > .content');
         if (!host || currentNav?.parentElement === host) return;
+        if (currentNav && pageType === 'board') {
+            host.prepend(currentNav);
+            return;
+        }
         const nav = document.createElement('nav');
         nav.id = 'xhr-board-nav';
         nav.setAttribute('aria-label', '社区板块');
@@ -189,15 +221,10 @@
             <button type="button" class="xhr-board-picker" aria-label="选择板块" aria-controls="xhr-board-list" aria-expanded="false">板块 ▾</button></div>
             <div id="xhr-board-list"><a href="/app/bbs/home">推荐首页</a></div>`;
         const list = nav.querySelector('#xhr-board-list'), picker = nav.querySelector('.xhr-board-picker');
-        function revealCurrentBoard() {
-            const active = list.querySelector('.xhr-board-items [aria-current="page"]');
-            const scroller = active?.parentElement;
-            if (scroller?.clientHeight) scroller.scrollTop += Math.max(0, active.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom + 8);
-        }
         picker.onclick = () => {
             const opening = picker.getAttribute('aria-expanded') !== 'true';
             picker.setAttribute('aria-expanded', String(opening));
-            if (opening) revealCurrentBoard();
+            if (opening) revealCurrentBoard(nav);
         };
         nav.addEventListener('keydown', e => {
             if (e.key === 'Escape' && picker.getAttribute('aria-expanded') === 'true') {
@@ -205,42 +232,34 @@
                 picker.focus();
             }
         });
-        const currentID = pageType === 'board' ? location.pathname.split('/').filter(Boolean).at(-1) : '';
-        if (!currentID) list.firstElementChild.setAttribute('aria-current', 'page');
+        const home = pageType === 'list';
+        if (home) list.firstElementChild.setAttribute('aria-current', 'page');
         list.firstElementChild.prepend(categoryIcon('推荐首页'));
-        const setPinDirectory = mountPinnedBoards(list, currentID);
+        const setPinDirectory = mountPinnedBoards(list);
+        if (!home) selectCurrentBoard(nav);
         syncHomeBoards = null;
         currentNav = nav;
         host.prepend(nav);
         directoryRequest ??= getBoardDirectory().catch(() => []);
         directoryRequest.then(groups => {
             if (!groups.length) directoryRequest = undefined;
-            if (!nav.isConnected || nav !== currentNav) return;
+            if (nav !== currentNav) return;
             setPinDirectory(groups);
-            const selectedGroup = groups.find(group => group.name !== '推荐' && group.children.some(t => t.topic_id === currentID))
-                || groups.find(group => group.children.some(t => t.topic_id === currentID));
             for (const group of groups) {
                 const section = document.createElement('details');
                 section.name = 'xhr-board-category';
-                section.open = group === (selectedGroup || groups[0]);
+                section.open = home && group === groups[0];
                 const title = document.createElement('summary');
                 title.append(categoryIcon(group.name), group.name);
                 const items = document.createElement('div');
                 items.className = 'xhr-board-items';
                 section.append(title, items);
-                for (const topic of group.children) {
-                    const link = boardLink(topic);
-                    if (group === selectedGroup && topic.topic_id === currentID) {
-                        link.setAttribute('aria-current', 'page');
-                        picker.textContent = topic.name + ' ▾';
-                    }
-                    items.append(link);
-                }
+                for (const topic of group.children) items.append(boardLink(topic));
                 list.append(section);
             }
             if (groups.length) {
                 nav.dataset.directory = 'ready';
-                if (!currentID) {
+                if (home) {
                     const topics = new Map(groups.flatMap(group => group.children.map(topic => [topic.name, topic])));
                     let previousNames;
                     syncHomeBoards = () => {
@@ -283,11 +302,14 @@
                 message.textContent = '板块目录暂未载入';
                 list.append(message);
             }
-            if (selectedGroup) requestAnimationFrame(revealCurrentBoard);
+            if (!home) selectCurrentBoard(nav);
         });
     }
 
     GM_addStyle(`
+        #page-topic-link .topic-link__list:has(.hb-cpt__loading):not(:has(.topic-link__item)) {
+            min-height:min(38vh, 250px); background:#fff;
+        }
         html:is([data-xhr-page="list"], [data-xhr-page="board"]) :is(#page-bbs-community, #page-topic-link):has(#xhr-board-nav) {
             max-width:1220px;
         }
@@ -681,7 +703,9 @@
         document.addEventListener('play', event => blockAutoplay(event.target), options);
         window.addEventListener('click', event => {
             const link = event.target.closest?.('a[data-xhr-web-link]');
-            if (link && link.getAttribute('href') === link.dataset.xhrWebLink) event.stopPropagation();
+            if (!link || link.getAttribute('href') !== link.dataset.xhrWebLink) return;
+            event.stopPropagation();
+            followSiteLink(event, link);
         }, options);
         return { controller, blockAutoplay };
     }
@@ -853,24 +877,41 @@
         }
     }
 
+    let startupStyleInstalled = false;
     function syncRoute() {
         if (!document.documentElement || currentPath === location.pathname) return false;
         observer.disconnect();
-        currentNav?.remove();
-        currentNav = syncHomeBoards = null;
-        pageTools?.remove();
+        const fromBoard = pageType === 'board';
         if (pageType === 'post') leaveDetail();
         currentPath = location.pathname;
         if (/^\/(?:app\/)?bbs\/home\/?$/.test(currentPath)) pageType = 'list';
         else if (/^\/app\/topic\/link\/[1-9]\d*\/?$/.test(currentPath)) pageType = 'board';
         else if (/^\/(?:app\/bbs|bbs\/app)\/link\/\d+\/?$/.test(currentPath)) pageType = 'post';
         else pageType = '';
-        if (pageType) document.documentElement.dataset.xhrPage = pageType;
-        else delete document.documentElement.dataset.xhrPage;
+        if (fromBoard && pageType === 'board' && currentNav) {
+            const picker = currentNav.querySelector('.xhr-board-picker');
+            if (picker.getAttribute('aria-expanded') === 'true') {
+                picker.setAttribute('aria-expanded', 'false');
+                if (currentNav.contains(document.activeElement)) picker.focus({preventScroll:true});
+            }
+            selectCurrentBoard(currentNav);
+        } else {
+            currentNav?.remove();
+            currentNav = syncHomeBoards = null;
+        }
+        if (pageType) {
+            document.documentElement.dataset.xhrPage = pageType;
+            // At document-start the root can be missing; register as soon as it exists, before the first paint.
+            if (!startupStyleInstalled) {
+                GM_addStyle('html[data-xhr-page] #app > .website-loading { background:#f7f8f9; }');
+                startupStyleInstalled = true;
+            }
+        } else delete document.documentElement.dataset.xhrPage;
         pendingComments = pageType === 'post' && location.hash === commentHash;
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
         if (pageType) mountPageTools();
+        else pageTools?.remove();
         mountBoardNav();
         applyToTree(document);
         if (pageType) observePage();
@@ -903,11 +944,47 @@
         finishCommentJump();
     }
 
+    function plainClick(event) {
+        return !event.defaultPrevented && event.button === 0 &&
+            !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+    }
+
+    let navigationAttempt = 0;
+    function useSiteRouter(url) {
+        const attempt = ++navigationAttempt;
+        const from = location.href;
+        if (url.origin !== location.origin) return false;
+        const path = url.pathname + url.search + url.hash;
+        try {
+            // The site mounts Vue Router on #app. Tampermonkey may run in a different JS world.
+            const site = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+            const router = site.document.getElementById('app')?.__vue_app__?.config?.globalProperties?.$router;
+            if (typeof router?.push !== 'function' || !router.resolve(path).matched.length) return false;
+            Promise.resolve(router.push(path)).then(onNavigation, () => {
+                if (attempt === navigationAttempt && location.href === from) location.assign(url.href);
+            });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function followSiteLink(event, link) {
+        if (!plainClick(event) || (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+        if (useSiteRouter(new URL(link.href))) event.preventDefault();
+    }
+
     document.addEventListener('click', event => {
-        if (!isFeedPage() || event.defaultPrevented || event.button !== 0 ||
-            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        if (!isFeedPage() || !plainClick(event)) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
+        const board = target.closest('#xhr-board-nav a[href]');
+        if (board) {
+            followSiteLink(event, board);
+            return;
+        }
+        // A native link or button may start a newer site navigation of its own.
+        if (target.closest('a, button')) navigationAttempt++;
         if (!target.closest('[data-xhr-action="comments"], .bbs-new-style-bottom__comment, .content-list__comment')) return;
         const link = target.closest(CARD_SELECTOR)?.querySelector(cardLink);
         const url = getPostUrl(link?.getAttribute('href'));
@@ -915,7 +992,7 @@
         event.preventDefault();
         event.stopPropagation();
         url.hash = commentHash;
-        location.assign(url.href);
+        if (!useSiteRouter(url)) location.assign(url.href);
     }, true);
 
     const observer = new MutationObserver(records => {
@@ -951,7 +1028,10 @@
     if (!document.documentElement) observer.observe(document, { childList: true });
     document.addEventListener('DOMContentLoaded', finishCommentJump, { once: true });
     window.addEventListener('urlchange', onNavigation);
-    window.addEventListener('popstate', onNavigation);
+    window.addEventListener('popstate', () => {
+        navigationAttempt++;
+        onNavigation();
+    });
     window.addEventListener('hashchange', () => {
         pendingComments = pageType === 'post' && location.hash === commentHash;
         onNavigation();
