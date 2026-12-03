@@ -1,11 +1,11 @@
 {
   "name": "xiaoheihe-reader",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "小黑盒社区板块导航与桌面看帖用户脚本",
   "scripts": {
     "check": "node --check xiaoheihe-reader.user.js",
-    "test": "node --test tests/reader.test.cjs"
+    "test": "node --test"
   },
   "devDependencies": {
     "playwright-core": "1.62.1"

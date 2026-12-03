@@ -125,11 +125,13 @@ async function mockCommunity(page) {
                 '<p style="margin-top:1100px">正文末段 ' + id + '</p></article><div class="link-comment">全部评论</div></div>' +
                 '<aside class="cpt-right-side">相似内容</aside></div></div>';
         }
-        const style = '<style>body{margin:0}.content,.topic-link__content,.hb-bbs-link__header{display:flex}main{flex:1;min-width:0}' +
+        const style = '<style>body{margin:0}.nav{position:sticky;top:0;height:64px;z-index:5000;background:white}.nav-content{display:flex;align-items:center;height:100%}' +
+            '.content,.topic-link__content,.hb-bbs-link__header{display:flex}main{flex:1;min-width:0}' +
             '.page-header--right{margin-left:auto}.page-header__share-btn{display:block;width:16px;height:16px}' +
             '.bbs-new-style-bottom__main-row,.bbs-new-style-bottom__actions{display:flex;align-items:center}' +
             '.bbs-new-style-bottom__spacer{flex:1}.bbs-new-style-bottom__like{margin-left:14px}</style>';
-        return route.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html>' + style + '<div id="app">' + content + '</div>' });
+        const header = '<nav class="nav"><div class="nav-content"><a>小黑盒</a><div class="nav-actions"><button>个人中心</button></div></div></nav>';
+        return route.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html>' + style + '<div id="app">' + header + content + '</div>' });
     });
 }
 
@@ -154,6 +156,14 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
         assert.equal(await page.locator('[data-xhr-action="preview"], #xhr-preview').count(), 0);
         assert.equal(await page.locator('.cpt-right-side').isVisible(), false);
         await assertLikeBesideComments(firstCard);
+        const cover = await firstCard.locator('.bbs-content__imgs-wrapper').boundingBox();
+        const cardBox = await firstCard.boundingBox();
+        assert.ok(width === 1400 ? cover.width > 200 : cover.width < 140, '配图宽度应适配列表');
+        assert.ok(cover.y >= cardBox.y && cover.y + cover.height <= cardBox.y + cardBox.height + 1, '配图应落在卡片内');
+        if (width === 390) {
+            const footer = await firstCard.locator('.bbs-new-style-bottom').boundingBox();
+            assert.ok(footer.x + footer.width >= cover.x + cover.width - 1, '窄屏的社区标签可以使用配图下方的空间');
+        }
         const status = await page.evaluate(() => {
             let message;
             window.alert = value => { message = value; };
@@ -178,6 +188,10 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
         const jump = await page.getByRole('button', {name:'看评论'}).boundingBox();
         const share = await page.getByRole('button', {name:'分享'}).boundingBox();
         assert.ok(Math.abs(jump.y + jump.height / 2 - share.y - share.height / 2) <= 2);
+        await page.evaluate(() => window.scrollTo(0, 250));
+        assert.ok(await page.evaluate(() => scrollY > 0));
+        await page.getByRole('group', {name:'页面工具'}).getByRole('button', {name:'回到顶部'}).click();
+        await page.waitForFunction(() => scrollY === 0);
         await page.goto(home);
         await firstCard.getByRole('button', {name:'评论 12'}).waitFor();
         if (width === 1400) {
@@ -202,7 +216,7 @@ async function chooseBoard(page, name) {
     const nav = boardNavigation(page);
     const toggle = nav.getByRole('button', {name:'选择板块'});
     if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    const links = nav.getByRole('link', {name, exact:true, includeHidden:true});
+    const links = nav.locator('a').and(nav.getByText(name, {exact:true}));
     await links.first().waitFor({state:'attached'});
     const visibleLink = nav.getByRole('link', {name, exact:true}).first();
     if (!(await visibleLink.isVisible())) {
@@ -216,6 +230,7 @@ test('左栏切换板块、刷新保留板块并更新内容、回顶支持内�
     const page = await testPage(t);
     await mockCommunity(page);
     const nav = boardNavigation(page);
+    const pageTools = page.getByRole('group', {name:'页面工具'});
     for (const width of [1400, 390]) {
         await page.setViewportSize({width, height:720});
         await page.goto(home);
@@ -225,6 +240,10 @@ test('左栏切换板块、刷新保留板块并更新内容、回顶支持内�
         const postBox = await homeCard.boundingBox();
         if (width === 1400) assert.ok(sideBox.x + sideBox.width <= postBox.x + 1, '桌面板块应位于帖子左侧');
         else assert.ok(postBox.width > width / 2, '窄屏应留出看帖宽度');
+        assert.equal(await nav.getByRole('button', {name:/回到顶部|刷新/}).count(), 0);
+        const tools = await pageTools.boundingBox();
+        if (width === 1400) assert.ok(tools.x >= postBox.x + postBox.width, '工具在帖子列外');
+        else assert.ok(tools.y + tools.height <= postBox.y, '工具在导航栏内');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '首页不应横向溢出');
         await chooseBoard(page, 'Steam');
         await page.waitForURL('**' + boardPath);
@@ -239,10 +258,10 @@ test('左栏切换板块、刷新保留板块并更新内容、回顶支持内�
         const scrollNode = page.locator(scroller);
         const offset = await scrollNode.evaluate(el => { el.scrollTop = 380; return el.scrollTop; });
         assert.ok(offset > 0);
-        await nav.getByRole('button', {name:'回到顶部'}).click();
+        await pageTools.getByRole('button', {name:'回到顶部'}).click();
         await page.waitForFunction(selector => document.querySelector(selector).scrollTop <= 1, scroller);
         await page.evaluate(() => { document.documentElement.dataset.testStale = '1'; });
-        await Promise.all([page.waitForEvent('domcontentloaded'), nav.getByRole('button', {name:'刷新', exact:true}).click()]);
+        await Promise.all([page.waitForEvent('domcontentloaded'), pageTools.getByRole('button', {name:'刷新', exact:true}).click()]);
         assert.equal(new URL(page.url()).pathname, boardPath);
         assert.equal(await page.locator('html').getAttribute('data-test-stale'), null);
         await page.getByText('标题 301', {exact:true}).waitFor();
@@ -268,9 +287,34 @@ test('目录不可用时保留首页已有板块入口和板块页的返回入�
     await chooseBoard(page, '推荐首页');
     await page.waitForURL(home);
 });
+
+test('可设置常用板块，刷新后保留，目录失败时仍可取消', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page);
+    await page.goto(home);
+    const nav = boardNavigation(page);
+    const settings = nav.getByRole('button', {name:'设置常用板块'});
+    const star = nav.getByRole('checkbox', {name:'Steam', exact:true});
+    const saved = nav.locator('.xhr-pins-links').getByRole('link', {name:'Steam', exact:true});
+    await settings.click();
+    await nav.getByRole('searchbox', {name:'查找板块'}).fill('Steam');
+    await star.check();
+    await nav.getByRole('button', {name:'完成设置'}).click();
+    await saved.waitFor();
+    assert.equal(await saved.getAttribute('href'), boardPath);
+    await page.evaluate(() => sessionStorage.clear());
+    await page.route(directoryUrl + '**', route => route.abort());
+    await page.reload();
+    await saved.waitFor();
+    await settings.click();
+    await star.uncheck();
+    await nav.getByRole('button', {name:'完成设置'}).click();
+    await saved.waitFor({state:'detached'});
+});
 test('公开首页三档布局与实际 Steam 版块的帖子、刷新及回顶', {skip:!process.env.XHR_LIVE}, async t => {
     const page = await testPage(t);
     const nav = boardNavigation(page);
+    const pageTools = page.getByRole('group', {name:'页面工具'});
     await page.goto(home, {waitUntil:'domcontentloaded'});
     const firstCard = page.locator('.bbs-home__content-item').filter({has:page.locator('.bbs-new-style-bottom__like')}).first();
     await firstCard.getByRole('button', {name:/^评论/}).waitFor({timeout:45000});
@@ -308,9 +352,13 @@ test('公开首页三档布局与实际 Steam 版块的帖子、刷新及回顶'
     assert.equal(await page.locator('#page-topic-link .topic-link__right').isVisible(), false);
     const scrolled = await page.evaluate(() => { document.scrollingElement.scrollTop = 500; return document.scrollingElement.scrollTop; });
     assert.ok(scrolled > 0);
-    await nav.getByRole('button', {name:'回到顶部'}).click();
+    const nativeTop = page.locator('#page-topic-link .scroll-list__top-btn');
+    await nativeTop.waitFor({state:'attached'});
+    assert.equal(await nativeTop.isVisible(), false);
+    assert.equal(await page.getByRole('button', {name:'回到顶部'}).count(), 1);
+    await pageTools.getByRole('button', {name:'回到顶部'}).click();
     await page.waitForFunction(() => document.scrollingElement.scrollTop <= 1);
-    await Promise.all([page.waitForEvent('domcontentloaded'), nav.getByRole('button', {name:'刷新',exact:true}).click()]);
+    await Promise.all([page.waitForEvent('domcontentloaded'), pageTools.getByRole('button', {name:'刷新',exact:true}).click()]);
     await firstPost.waitFor({timeout:45000});
     assert.equal(new URL(page.url()).pathname, boardPath);
     t.diagnostic('Steam 有原站帖子 ' + await feed.locator('.topic-link__item > a.hb-cpt__bbs-list-content').count() + ' 篇，刷新保留板块，回顶后文档偏移为零');

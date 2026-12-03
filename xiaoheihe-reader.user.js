@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.4.0
-// @description  在板块间切换并浏览帖子，收起推荐右栏，直达原帖与评论。
+// @version      0.5.0
+// @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
 // @run-at       document-start
@@ -19,8 +19,65 @@
     'use strict';
 
     const directoryURL = 'https://api.xiaoheihe.cn/bbs/app/topic/categories';
-    const directoryKey = 'xhr-public-boards-v1';
+    const directoryKey = 'xhr-public-boards-v2';
     let directoryRequest, currentNav, syncHomeBoards;
+
+    function boardImageURL(value) {
+        try {
+            const url = new URL(value);
+            if (url.protocol === 'https:' && !url.username && !url.password &&
+                /(^|\.)(max-c\.com|steamstatic\.com|xiaoheihe\.cn)$/.test(url.hostname)) return url.href;
+        } catch { /* Some boards have no image. */ }
+        return '';
+    }
+
+    function publicBoard(item) {
+        if (!/^[1-9]\d*$/.test(item?.topic_id) || item.valid === 0 || typeof item.name !== 'string' || !item.name.trim()) return null;
+        return {topic_id:String(item.topic_id), name:item.name.trim(), small_pic_url:boardImageURL(item.small_pic_url || item.pic_url)};
+    }
+
+    function boardIcon(topic) {
+        const icon = document.createElement('span');
+        icon.className = 'xhr-board-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.dataset.initial = [...topic.name][0];
+        if (topic.small_pic_url) {
+            const img = document.createElement('img');
+            img.alt = '';
+            img.loading = 'lazy';
+            img.addEventListener('error', () => img.remove(), {once:true});
+            img.src = topic.small_pic_url;
+            icon.append(img);
+        }
+        return icon;
+    }
+
+    function boardLink(topic) {
+        const link = document.createElement('a');
+        link.href = '/app/topic/link/' + topic.topic_id;
+        link.append(boardIcon(topic), topic.name);
+        return link;
+    }
+
+    function categoryIcon(name) {
+        const paths = {
+            '推荐首页':'M3 10l9-7 9 7M5 9v11h5v-7h4v7h5V9',
+            '首页板块':'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+            '推荐':'M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z',
+            '盒友之家':'M15 20v-2a5 5 0 00-5-5H8a5 5 0 00-5 5v2M19 20v-2a5 5 0 00-3-4.6M13 7a4 4 0 11-8 0 4 4 0 018 0zM16 3.3a4 4 0 010 7.4',
+            '网游竞技':'M8 3h8v7a4 4 0 01-8 0zM8 5H4v2a4 4 0 004 4m8-6h4v2a4 4 0 01-4 4M12 14v5m-4 2h8',
+            '单机热游':'M7 6h10c2 0 3 2 4 8 1 6-2 6-5 2H8c-3 4-6 4-5-2 1-6 2-8 4-8zM8 9v4m-2-2h4m5 0h.1m2-2h.1',
+            '热门手游':'M8 2h8a2 2 0 012 2v16a2 2 0 01-2 2H8a2 2 0 01-2-2V4a2 2 0 012-2zM11 18h2'
+        };
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.classList.add('xhr-category-icon');
+        path.setAttribute('d', paths[name] || paths['首页板块']);
+        svg.append(path);
+        return svg;
+    }
 
     function publicBoardGroups(categories) {
         if (!Array.isArray(categories)) return [];
@@ -28,9 +85,8 @@
             if (typeof group?.name !== 'string' || !Array.isArray(group.children)) return [];
             const topics = new Map();
             for (const item of group.children) {
-                if (!/^[1-9]\d*$/.test(item?.topic_id) || item.valid === 0 || typeof item.name !== 'string') continue;
-                const name = item.name.trim();
-                if (name) topics.set(String(item.topic_id), {topic_id:String(item.topic_id), name});
+                const board = publicBoard(item);
+                if (board) topics.set(board.topic_id, board);
             }
             return topics.size ? [{name:group.name, children:[...topics.values()]}] : [];
         });
@@ -54,6 +110,74 @@
         return groups;
     }
 
+    function mountPinnedBoards(list, currentID) {
+        const section = document.createElement('section');
+        section.className = 'xhr-pinned-boards';
+        section.innerHTML = `<div class="xhr-pins-head"><strong>常用板块</strong>
+            <button type="button" aria-label="设置常用板块" aria-expanded="false" aria-controls="xhr-pins-settings">设置</button></div>
+            <div class="xhr-pins-links"></div><div id="xhr-pins-settings" hidden>
+            <input type="search" placeholder="查找板块" aria-label="查找板块"><div class="xhr-pins-choices"></div></div>`;
+        list.firstElementChild.after(section);
+        const edit = section.querySelector('button'), settings = section.querySelector('#xhr-pins-settings');
+        const search = settings.querySelector('input'), choices = settings.querySelector('.xhr-pins-choices');
+        const links = section.querySelector('.xhr-pins-links');
+        let directory = [];
+        let directoryLoaded = false;
+        function readPins() {
+            const saved = GM_getValue('pinnedBoards', []);
+            return new Map((Array.isArray(saved) ? saved : []).map(publicBoard).filter(Boolean).map(board => [board.topic_id, board]));
+        }
+        function showPins(pins) {
+            links.replaceChildren();
+            for (const board of pins.values()) {
+                const link = boardLink(board);
+                if (board.topic_id === currentID) link.setAttribute('aria-current', 'page');
+                links.append(link);
+            }
+        }
+        function showChoices() {
+            const pins = readPins(), all = new Map(pins);
+            for (const board of directory) all.set(board.topic_id, board);
+            const query = search.value.trim().toLowerCase();
+            choices.replaceChildren();
+            for (const board of all.values()) {
+                if (!board.name.toLowerCase().includes(query)) continue;
+                const row = document.createElement('label'), check = document.createElement('input');
+                check.type = 'checkbox';
+                check.checked = pins.has(board.topic_id);
+                check.onchange = () => {
+                    const saved = readPins();
+                    if (check.checked) saved.set(board.topic_id, board);
+                    else saved.delete(board.topic_id);
+                    GM_setValue('pinnedBoards', [...saved.values()]);
+                    showPins(saved);
+                };
+                row.append(check, boardIcon(board), board.name);
+                choices.append(row);
+            }
+            if (!choices.childElementCount) choices.textContent = !directoryLoaded ? '正在读取板块…'
+                : !all.size ? '暂时无法读取板块目录' : '没有匹配的板块';
+        }
+        edit.onclick = () => {
+            const open = settings.hidden;
+            settings.hidden = !open;
+            edit.setAttribute('aria-expanded', String(open));
+            edit.textContent = open ? '完成' : '设置';
+            edit.setAttribute('aria-label', open ? '完成设置' : '设置常用板块');
+            if (open) { search.value = ''; showChoices(); search.focus(); }
+        };
+        settings.onkeydown = event => {
+            if (event.key === 'Escape') { event.stopPropagation(); edit.click(); edit.focus(); }
+        };
+        search.oninput = showChoices;
+        showPins(readPins());
+        return groups => {
+            directoryLoaded = true;
+            directory = groups.flatMap(group => group.children);
+            if (!settings.hidden) showChoices();
+        };
+    }
+
     function mountBoardNav() {
         if (!isFeedPage()) return;
         const host = document.querySelector(pageType === 'board' ? '#page-topic-link > .topic-link__content' : '#page-bbs-community > .content');
@@ -62,10 +186,8 @@
         nav.id = 'xhr-board-nav';
         nav.setAttribute('aria-label', '社区板块');
         nav.innerHTML = `<div class="xhr-board-head"><strong>社区板块</strong>
-            <button type="button" class="xhr-board-picker" aria-label="选择板块" aria-controls="xhr-board-list" aria-expanded="false">板块 ▾</button>
-            <div class="xhr-board-tools"></div></div>
+            <button type="button" class="xhr-board-picker" aria-label="选择板块" aria-controls="xhr-board-list" aria-expanded="false">板块 ▾</button></div>
             <div id="xhr-board-list"><a href="/app/bbs/home">推荐首页</a></div>`;
-        mountBoardTools(nav.querySelector('.xhr-board-tools'));
         const list = nav.querySelector('#xhr-board-list'), picker = nav.querySelector('.xhr-board-picker');
         function revealCurrentBoard() {
             const active = list.querySelector('.xhr-board-items [aria-current="page"]');
@@ -85,6 +207,8 @@
         });
         const currentID = pageType === 'board' ? location.pathname.split('/').filter(Boolean).at(-1) : '';
         if (!currentID) list.firstElementChild.setAttribute('aria-current', 'page');
+        list.firstElementChild.prepend(categoryIcon('推荐首页'));
+        const setPinDirectory = mountPinnedBoards(list, currentID);
         syncHomeBoards = null;
         currentNav = nav;
         host.prepend(nav);
@@ -92,6 +216,7 @@
         directoryRequest.then(groups => {
             if (!groups.length) directoryRequest = undefined;
             if (!nav.isConnected || nav !== currentNav) return;
+            setPinDirectory(groups);
             const selectedGroup = groups.find(group => group.name !== '推荐' && group.children.some(t => t.topic_id === currentID))
                 || groups.find(group => group.children.some(t => t.topic_id === currentID));
             for (const group of groups) {
@@ -99,14 +224,12 @@
                 section.name = 'xhr-board-category';
                 section.open = group === (selectedGroup || groups[0]);
                 const title = document.createElement('summary');
-                title.textContent = group.name;
+                title.append(categoryIcon(group.name), group.name);
                 const items = document.createElement('div');
                 items.className = 'xhr-board-items';
                 section.append(title, items);
                 for (const topic of group.children) {
-                    const link = document.createElement('a');
-                    link.href = '/app/topic/link/' + topic.topic_id;
-                    link.textContent = topic.name;
+                    const link = boardLink(topic);
                     if (group === selectedGroup && topic.topic_id === currentID) {
                         link.setAttribute('aria-current', 'page');
                         picker.textContent = topic.name + ' ▾';
@@ -118,7 +241,7 @@
             if (groups.length) {
                 nav.dataset.directory = 'ready';
                 if (!currentID) {
-                    const ids = new Map(groups.flatMap(group => group.children.map(topic => [topic.name, topic.topic_id])));
+                    const topics = new Map(groups.flatMap(group => group.children.map(topic => [topic.name, topic])));
                     let previousNames;
                     syncHomeBoards = () => {
                         const source = host.querySelector('.bbs-home__topic-list-wrapper');
@@ -133,23 +256,22 @@
                             native = document.createElement('details');
                             native.className = 'xhr-home-boards';
                             native.name = 'xhr-board-category';
-                            list.firstElementChild.after(native);
+                            list.querySelector('.xhr-pinned-boards').after(native);
                             native.open = true;
                         }
                         const summary = document.createElement('summary');
-                        summary.textContent = '首页板块';
+                        summary.append(categoryIcon('首页板块'), '首页板块');
                         const items = document.createElement('div');
                         items.className = 'xhr-board-items';
                         native.replaceChildren(summary, items);
-                        for (const name of new Set(names.filter(Boolean))) {
-                            const id = ids.get(name);
-                            const option = document.createElement(id ? 'a' : 'button');
-                            option.textContent = name;
-                            if (id) option.href = '/app/topic/link/' + id;
-                            else {
-                                option.type = 'button';
-                                option.onclick = () => [...(host.querySelectorAll('.bbs-home__topic-item'))].find(el => el.textContent.trim() === name)?.click();
-                            }
+                        for (const [index, name] of names.entries()) {
+                            if (!name || names.indexOf(name) !== index) continue;
+                            const topic = topics.get(name);
+                            if (topic) { items.append(boardLink(topic)); continue; }
+                            const option = document.createElement('button');
+                            option.type = 'button';
+                            option.append(boardIcon({name, small_pic_url:boardImageURL(originals[index].querySelector('img')?.src)}), name);
+                            option.onclick = () => [...host.querySelectorAll('.bbs-home__topic-item')].find(el => el.textContent.trim() === name)?.click();
                             items.append(option);
                         }
                     };
@@ -194,10 +316,35 @@
         #xhr-board-nav .xhr-board-picker { display:none; }
         #xhr-board-list { overflow-y:auto; min-height:0; margin-top:6px; scrollbar-width:thin; }
         #xhr-board-list :is(a, summary, button) {
-            display:block; box-sizing:border-box; width:100%; padding:5px 8px; border:0; border-radius:4px;
+            display:flex; align-items:center; gap:8px; box-sizing:border-box; width:100%; padding:5px 8px; border:0; border-radius:5px;
             font:inherit; text-decoration:none; text-align:left; color:inherit; background:transparent; cursor:pointer;
         }
-        #xhr-board-list summary { display:list-item; list-style-position:inside; font-weight:600; }
+        #xhr-board-list summary { list-style:none; font-weight:600; }
+        #xhr-board-list summary::-webkit-details-marker { display:none; }
+        #xhr-board-list summary::after { content:''; flex:none; margin-inline-start:auto; width:6px; height:6px;
+            border:solid #788783; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+        #xhr-board-list details[open] > summary::after { transform:rotate(45deg); }
+        #xhr-board-list .xhr-category-icon { width:19px; height:19px; flex:none; fill:none; stroke:currentColor;
+            stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; color:#526966; }
+        #xhr-board-list .xhr-board-icon { position:relative; flex:none; width:22px; height:22px; border-radius:5px;
+            overflow:hidden; background:#eaf0ef; color:#49635e; display:grid; place-items:center; font:600 12px/1 system-ui,sans-serif; }
+        #xhr-board-list .xhr-board-icon::before { content:attr(data-initial); }
+        #xhr-board-list .xhr-board-icon img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+        #xhr-board-list .xhr-pinned-boards { margin-block:4px; padding-block:4px; border-block:1px solid #edf0f1; }
+        #xhr-board-list .xhr-pins-head { display:flex; align-items:center; justify-content:space-between; padding-left:8px; }
+        #xhr-board-list .xhr-pins-head strong { color:#53615f; font-size:12px; }
+        #xhr-board-list .xhr-pins-head button { width:auto; padding:4px 8px; color:#28685a; font-size:12px; }
+        #xhr-board-list .xhr-pins-links { max-height:min(20dvh,200px); overflow:auto; scrollbar-width:thin; }
+        #xhr-pins-settings { padding:4px 3px; }
+        #xhr-pins-settings input[type="search"] { box-sizing:border-box; width:100%; height:30px; margin-bottom:4px;
+            padding:3px 7px; font:inherit; color:inherit; background:#fff; border:1px solid #c8d3d0; border-radius:5px; }
+        #xhr-pins-settings .xhr-pins-choices { max-height:min(38dvh,300px); overflow:auto; scrollbar-width:thin;
+            color:#4a5753; font-size:13px; }
+        #xhr-pins-settings label { display:flex; align-items:center; gap:6px; padding:4px 2px; cursor:pointer; }
+        #xhr-pins-settings input[type="checkbox"] { flex:none; width:14px; height:14px; margin:0; accent-color:#28685a; }
+        #xhr-board-list:has(#xhr-pins-settings:not([hidden])) > details,
+        #xhr-board-list:has(#xhr-pins-settings:not([hidden])) .xhr-pins-links { display:none; }
+        #xhr-board-list :is(a, button, summary, input):focus-visible { outline:2px solid #30796c; outline-offset:-2px; }
         #xhr-board-list .xhr-board-items { max-height:min(28dvh,240px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
             margin:1px 0 4px 7px; padding-left:5px; border-left:1px solid #e5ebed; }
         #xhr-board-list :is(a, summary, button):hover { background:#f1f4f5; }
@@ -226,44 +373,64 @@
         }
     `);
 
-    function mountBoardTools(slot) {
-        if (slot.querySelector('button')) return;
-        const refresh = document.createElement('button');
-        refresh.type = 'button';
-        refresh.textContent = '刷新';
-        refresh.title = '重新加载当前板块';
-        refresh.addEventListener('click', () => location.reload());
+    const pageRoots = {list:'#page-bbs-community', board:'#page-topic-link', post:'#page-bbs-link'};
+    let pageTools;
 
-        const top = document.createElement('button');
-        top.type = 'button';
-        top.textContent = '回到顶部';
-        top.addEventListener('click', () => {
-            const page = slot.closest('#page-bbs-community, #page-topic-link');
-            const feed = page?.querySelector('.bbs-home__content-item, .topic-link__item')
-                || page?.querySelector('.bbs-home__content-list, .topic-link__list');
-            // 首页和板块页的滚动容器不同，只复位帖子列表及其祖先。
-            for (let node = feed; node; node = node.parentElement) {
-                if (node.scrollTop) node.scrollTo({ top:0, behavior:'instant' });
-            }
-            if (!feed) window.scrollTo({ top:0, behavior:'instant' });
-        });
-        slot.append(refresh, top);
+    function goToPageTop() {
+        const root = document.querySelector(pageRoots[pageType]);
+        const native = root?.querySelector('.scroll-list__button-group > .scroll-list__top-btn');
+        if (native) return native.click();
+        const content = root?.querySelector('.bbs-home__content-item, .topic-link__item, .image-text__content, .post__content, #post-static, .link-comment') || root;
+        for (let node = content; node; node = node.parentElement) {
+            if (node.scrollTop) node.scrollTo({top:0, behavior:'instant'});
+        }
+        window.scrollTo({top:0, behavior:'instant'});
+    }
+
+    function mountPageTools() {
+        const header = document.querySelector('#app > .nav .nav-content');
+        const host = header || document.querySelector(pageRoots[pageType]);
+        if (!host || pageTools?.parentElement === host) return;
+        if (!pageTools) {
+            pageTools = document.createElement('div');
+            pageTools.id = 'xhr-page-tools';
+            pageTools.setAttribute('role', 'group');
+            pageTools.setAttribute('aria-label', '页面工具');
+            pageTools.innerHTML = '<button type="button" aria-label="刷新" title="刷新当前页"><span aria-hidden="true">↻</span></button>' +
+                '<button type="button" aria-label="回到顶部" title="回到顶部"><span aria-hidden="true">↑</span></button>';
+            pageTools.firstElementChild.onclick = () => location.reload();
+            pageTools.lastElementChild.onclick = goToPageTop;
+        }
+        if (header) header.insertBefore(pageTools, header.querySelector(':scope > .nav-actions'));
+        else host.prepend(pageTools);
     }
 
     const CARD_SELECTOR = ':is(.bbs-home__content-item, .topic-link__item)';
     const cardLink = ':scope > a.hb-cpt__bbs-list-content[href]';
 
     GM_addStyle(`
-        #xhr-board-nav .xhr-board-tools {
-            display:flex; align-items:center; gap:6px;
+        html[data-xhr-page]:has(#xhr-page-tools) :is(#page-bbs-community, #page-topic-link, #page-bbs-link) .scroll-list__button-group > .scroll-list__top-btn { display:none !important; }
+        #xhr-page-tools {
+            display:flex; flex:none; align-items:center; width:max-content; box-sizing:border-box;
+            margin-inline-start:auto; border:1px solid #dce3e5; border-radius:8px;
+            background:#fff; color:#46605a;
         }
-        #xhr-board-nav .xhr-board-tools button {
-            border:1px solid #d9e0e2; border-radius:6px; background:#fff; color:#38494c;
-            padding:4px 10px; min-height:30px; cursor:pointer; white-space:nowrap;
-            font:500 13px/1.4 system-ui, "Microsoft YaHei", sans-serif;
+        #xhr-page-tools button {
+            display:grid; place-items:center; box-sizing:border-box; width:34px; height:32px; padding:0;
+            background:transparent; color:inherit; border:0; border-radius:6px; cursor:pointer;
+            font:500 21px/1 system-ui,sans-serif;
         }
-        #xhr-board-nav .xhr-board-tools button:hover { color:#185c52; background:#edf5f2; }
-        #xhr-board-nav .xhr-board-tools button:focus-visible { outline:2px solid #30796c; outline-offset:2px; }
+        #xhr-page-tools button:hover { color:#185c52; background:#edf5f2; }
+        #xhr-page-tools button:focus-visible { outline:2px solid #30796c; outline-offset:1px; }
+        html[data-xhr-page] #app > .nav .nav-links { min-width:0; overflow-x:auto; scrollbar-width:none; }
+        @media (min-width:1340px) {
+            #xhr-page-tools {
+                position:fixed; right:max(12px, calc((100vw - 1340px) / 2)); bottom:clamp(24px, 8vh, 84px);
+                z-index:42; flex-direction:column; padding:3px; box-shadow:0 3px 14px #1a302015;
+            }
+            #xhr-page-tools button { width:37px; height:36px; }
+            #xhr-page-tools button + button { border-top:1px solid #e9eeeb; border-radius:0 0 5px 5px; }
+        }
         html[data-xhr-page="list"][data-xhr-hide-side] #page-bbs-community > .content > .cpt-right-side,
         html[data-xhr-page="post"][data-xhr-hide-side] #page-bbs-link > .content > .cpt-right-side {
             display: none !important;
@@ -271,10 +438,6 @@
         html[data-xhr-page="list"][data-xhr-hide-side] #page-bbs-community > .content > .list {
             max-width: none;
             min-width: 0;
-        }
-        html[data-xhr-page="post"][data-xhr-hide-side] #page-bbs-link.layout-normal {
-            max-width: 820px;
-            margin-inline: auto;
         }
         @media (max-width: 800px) {
             html[data-xhr-page] #app { min-width: 0; }
@@ -289,11 +452,12 @@
         }
         html[data-xhr-page] :is(.bbs-home__content-list, .topic-link__list) { container-type: inline-size; }
         html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-card-actions) {
-            --xhr-cover: clamp(108px, 16cqi, 156px);
+            --xhr-cover: clamp(124px, 26cqi, 264px);
             --xhr-ink: #20282f;
             display: grid;
             grid-template-columns: auto minmax(0, 1fr) auto;
-            margin: 0; padding: 15px 12px 12px;
+            grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto;
+            margin: 0; padding: 16px 12px;
             border-bottom: 1px solid #e9edef;
             font-family: system-ui, "Microsoft YaHei", sans-serif;
         }
@@ -307,7 +471,7 @@
             grid-column: 1 / 3; min-width: 0;
         }
         ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content {
-            > .bbs-list-content__header { grid-row: 1; margin-bottom: 5px; }
+            > .bbs-list-content__header { grid-row: 1; margin-bottom: 6px; }
             > .bbs-content__game-card { grid-row: 2; }
             > .bbs-content__title {
                 grid-row: 3; margin: 0;
@@ -315,20 +479,20 @@
                 white-space: normal; overflow-wrap: anywhere;
             }
             > .bbs-content__content {
-                grid-row: 4; margin: 2px 0 0;
+                grid-row: 4; margin: 4px 0 0;
                 display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
                 overflow: hidden; color: #56616b; font-size: 14px; line-height: 1.55;
             }
             &:not(:has(> .bbs-content__title)) > .bbs-content__content {
-                color: var(--xhr-ink); font-size: 16px;
+                color: var(--xhr-ink); font-size: 16px; -webkit-line-clamp: 3;
             }
             > :is(.bbs-content__imgs-wrapper, .bbs-content__video_wrapper) {
-                grid-area: 1 / 3 / 5 / 4; align-self: center;
-                width: var(--xhr-cover) !important; height: auto !important; aspect-ratio: 8 / 5;
-                margin: 0 0 0 18px; overflow: hidden; border-radius: 7px;
+                grid-area: 1 / 3 / 8 / 4; align-self: center; box-sizing: border-box;
+                width: var(--xhr-cover) !important; height: auto !important; aspect-ratio: 1.9;
+                margin: 0 0 0 18px; overflow: hidden; border-radius: 8px;
             }
             > .bbs-content__imgs-wrapper {
-                display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column;
+                position: relative; display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column;
                 gap: 2px; background: #eff2f4; pointer-events: none;
                 * { pointer-events: none; }
             }
@@ -353,13 +517,14 @@
                 color: white; font: 600 11px/17px system-ui; pointer-events: none;
             }
             &:not(:has(> .bbs-content__title, > .bbs-content__content)) > :is(.bbs-content__imgs-wrapper, .bbs-content__video_wrapper) {
-                grid-area: 4 / 1 / 5 / -1; width: min(100%, 246px) !important;
-                aspect-ratio: 2 / 1; margin: 0;
+                grid-area: 4 / 1 / 5 / -1; width: min(100%, 420px) !important;
+                aspect-ratio: 2.4; margin: 0;
             }
-            &:has(> .bbs-content__imgs-wrapper) > .bbs-content__video_wrapper { grid-row: 5; }
-            > .bbs-content__forward-wrapper { grid-area: 6 / 1 / 7 / -1; margin: 4px 0; }
+            &:has(> .bbs-content__title, > .bbs-content__content):has(> .bbs-content__video_wrapper) > .bbs-content__imgs-wrapper { grid-row: 1 / 5; }
+            &:has(> .bbs-content__imgs-wrapper) > .bbs-content__video_wrapper { grid-row: 5 / 6; }
+            > .bbs-content__forward-wrapper { grid-area: 6 / 1 / 7 / 3; margin: 4px 0; }
             > .bbs-new-style-bottom {
-                grid-area: 7 / 2 / 8 / -1; align-self: center; margin: 8px 0 0 12px;
+                grid-area: 7 / 2 / 8 / 3; align-self: center; margin: 8px 0 0 12px;
                 .bbs-new-style-bottom__actions:has(> .bbs-new-style-bottom__like) { order: -1; margin-inline-end: 8px; }
             }
         }
@@ -374,10 +539,15 @@
         .xhr-card-actions:focus-visible { outline: 2px solid #30796c; outline-offset: 1px; }
         @container (max-width: 520px) {
             html[data-xhr-page] ${CARD_SELECTOR}:has(> .xhr-card-actions) {
-                --xhr-cover: 82px; padding: 12px 2px 10px;
+                --xhr-cover: clamp(88px, 30cqi, 132px); padding: 12px 2px;
             }
             ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content > :is(.bbs-content__imgs-wrapper, .bbs-content__video_wrapper) {
                 margin-inline-start: 10px;
+            }
+            ${CARD_SELECTOR}:has(> .xhr-card-actions) > .hb-cpt__bbs-list-content {
+                &:not(:has(> .bbs-content__video_wrapper)) > .bbs-content__imgs-wrapper,
+                &:not(:has(> .bbs-content__imgs-wrapper)) > .bbs-content__video_wrapper { grid-row-end: 6; }
+                > .bbs-new-style-bottom { grid-column-end: -1; }
             }
         }
         html[data-xhr-page] ${CARD_SELECTOR}[data-xhr-comments] :is(.bbs-new-style-bottom__comment, .content-list__comment) {
@@ -550,18 +720,61 @@
     }
 
     GM_addStyle(`
-        #page-bbs-link :is(.image-text__content, .post__content), #post-static {
-            font-family:system-ui, "Microsoft YaHei", sans-serif;
-            font-size:16px; line-height:1.8; color:#252b31;
+        html[data-xhr-page="post"][data-xhr-hide-side] #page-bbs-link.layout-normal {
+            max-width:760px; margin-inline:auto;
+        }
+        #page-bbs-link, #post-static {
+            --xhr-prose-width:704px;
+            --xhr-media-height:min(56dvh, 440px);
+        }
+        #page-bbs-link :is(.post__container, .image-text__container, .hb-bbs__video, .link-comment, .hb-bbs-link__reply-target),
+        #post-static {
+            box-sizing:border-box; width:100%; max-width:var(--xhr-prose-width); margin-inline:auto;
+        }
+        #page-bbs-link :is(.post__container, .image-text__container, .hb-bbs__video), #post-static {
+            padding-inline:clamp(12px, 2.1vw, 24px);
+        }
+        #page-bbs-link :is(.image-text__content, .post__content, .bbs-video__content-wrapper), #post-static {
+            font:400 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; color:#303942;
             word-break:normal; overflow-wrap:anywhere;
         }
-        #page-bbs-link .link-section-title {
-            font-size:clamp(20px, 2vw, 24px); line-height:1.4; font-weight:650;
+        #page-bbs-link .link-section-title, #post-static h1 {
+            min-height:0; font:650 20px/1.45 system-ui, "Microsoft YaHei", sans-serif; color:#19232a;
         }
-        html[data-xhr-page="post"][data-xhr-hide-side] #page-bbs-link :is(.image-text__container, .post__container) {
-            box-sizing:border-box; max-width:48rem; margin-inline:auto; padding-inline:clamp(12px, 3vw, 28px);
+        #page-bbs-link .hb-article { white-space:normal; }
+        #page-bbs-link .hb-article :is(.text, .line), #post-static p {
+            margin-block:7px 0; font:inherit; color:inherit; word-break:normal; overflow-wrap:anywhere;
         }
-        #page-bbs-link .link-comment { scroll-margin-top: 5rem; }
+        #page-bbs-link .hb-article .text { white-space:pre-wrap; }
+        #page-bbs-link .hb-article :is(.main-title, .sub-title), #post-static :is(h2, h3) {
+            margin-block:15px 5px; font-size:17px; font-weight:650; line-height:1.5; word-break:normal;
+        }
+        #page-bbs-link .hb-article .sub-title, #post-static h3 { font-size:16px; }
+        #page-bbs-link .hb-article :is(.order-line, .unorder-line) { margin-block:6px; padding-inline-start:1.65em; line-height:inherit; }
+        #page-bbs-link .hb-article .line .text { margin-block:2px; }
+        #page-bbs-link .hb-article .blockquote { margin:10px 0; padding:2px 12px; border-left:3px solid #d2dedb; color:#516269; }
+        #page-bbs-link .hb-article .img-desc, #post-static figcaption {
+            margin:5px 0 10px; font-size:12px; line-height:1.5; color:#646f77; text-align:center;
+        }
+        #page-bbs-link .post__header-image { padding-bottom:0; }
+        #page-bbs-link .post_header-image-item {
+            position:static; display:block; width:auto; height:auto; max-width:100%; max-height:min(34dvh, 260px); margin-inline:auto;
+        }
+        #page-bbs-link .image-text__header-image .header-image__container { max-height:var(--xhr-media-height); }
+        #page-bbs-link .hb-article .img-media {
+            display:grid; place-items:center; max-height:var(--xhr-media-height); margin:10px auto 0;
+        }
+        /* ArticleKit assigns pixel heights to both the wrapper and the photo. Keep its lazy placeholder until loaded. */
+        #page-bbs-link .hb-article .img-media:has(> .img-item:not(.is-hidden)) { height:auto !important; min-height:0 !important; }
+        #page-bbs-link .hb-article .img-item, #post-static :is(figure, p) > img:only-child {
+            display:block; width:auto !important; height:auto !important; max-width:100%; max-height:var(--xhr-media-height);
+            margin-inline:auto; object-fit:contain;
+        }
+        #page-bbs-link .bbs-video__video-container { aspect-ratio:16/9; padding:0; max-width:min(100%, 96dvh); margin-inline:auto; }
+        #page-bbs-link .link-comment { scroll-margin-top:5rem; }
+        #page-bbs-link .comment-item__content { font-size:14px; line-height:1.55; word-break:normal; overflow-wrap:anywhere; }
+        #page-bbs-link .children-item__comment-content { font-size:13px; line-height:1.55; }
+        #page-bbs-link .hb-bbs-link__reply-target { padding-inline:clamp(6px, 1.2vw, 16px); }
         html[data-xhr-hide-cy] #page-bbs-link .link-comment {
             .comment-children-item:has(.children-item__comment-content[data-xhr-pure-cy]),
             .link-comment__comment-item:has(.comment-item__content[data-xhr-pure-cy]):not(:has(
@@ -645,6 +858,7 @@
         observer.disconnect();
         currentNav?.remove();
         currentNav = syncHomeBoards = null;
+        pageTools?.remove();
         if (pageType === 'post') leaveDetail();
         currentPath = location.pathname;
         if (/^\/(?:app\/)?bbs\/home\/?$/.test(currentPath)) pageType = 'list';
@@ -656,6 +870,7 @@
         pendingComments = pageType === 'post' && location.hash === commentHash;
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
+        if (pageType) mountPageTools();
         mountBoardNav();
         applyToTree(document);
         if (pageType) observePage();
@@ -705,6 +920,7 @@
 
     const observer = new MutationObserver(records => {
         if (!syncRoute() && pageType) {
+            if (!pageTools?.isConnected || !pageTools.parentElement.matches('#app > .nav .nav-content')) mountPageTools();
             if (isFeedPage() && !currentNav?.isConnected) mountBoardNav();
             const changedCards = new Set();
             for (const record of records) {
