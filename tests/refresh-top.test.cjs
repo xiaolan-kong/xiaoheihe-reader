@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright-core');
 
-test('页面按钮刷新抵消延迟恢复的滚动位置，主动阅读后交还控制', async t => {
+test('浏览器和页面按钮刷新都回顶，保留首次评论定位、历史位置及主动阅读', async t => {
     const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chrome')});
     t.after(() => browser.close());
     const page = await browser.newPage({viewport:{width:1440, height:900}});
@@ -45,7 +45,10 @@ test('页面按钮刷新抵消延迟恢复的滚动位置，主动阅读后交�
     const [pageTop, panelTop] = await offsets();
     assert.ok(pageTop >= 480 && panelTop === 720, '用户开始浏览后可以正常滚动');
     await page.reload();
-    assert.ok((await offsets())[1] > 0, '普通浏览器刷新继续遵守旧链接的评论锚点');
+    assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'reload');
+    assert.deepEqual(await offsets(), [0, 0], '浏览器刷新含评论锚点的帖子也须从顶部开始');
+    await restoreOldPosition();
+    assert.deepEqual(await offsets(), [0, 0], '原生刷新应抵消网页随后还原的外层和内层位置');
 
     await Promise.all([page.waitForEvent('load'), page.getByRole('button', {name:'刷新', exact:true}).click()]);
     await page.waitForTimeout(1250);
@@ -70,4 +73,32 @@ test('页面按钮刷新抵消延迟恢复的滚动位置，主动阅读后交�
     await page.waitForFunction(() => !window.scrollY && !document.querySelector('#panel').scrollTop);
     await restoreOldPosition();
     assert.deepEqual(await offsets(), [480, 720], '迟到的正文只应触发一次复位');
+
+    for (const [pathname, root, item] of [
+        ['/app/bbs/home', 'page-bbs-community', 'bbs-home__content-item'],
+        ['/app/topic/link/425422', 'page-topic-link', 'topic-link__item'],
+    ]) {
+        const address = new URL(pathname, url).href;
+        await page.route(address, route => route.fulfill({contentType:'text/html; charset=utf-8', body:`
+            <!doctype html><style>body{height:2500px;margin:0}#panel{height:360px;overflow:auto}</style>
+            <section id="${root}"><main id="panel"><article class="${item}" style="height:1500px">首帖</article></main></section>`}));
+        await page.goto(address);
+        await restoreOldPosition();
+        assert.deepEqual(await offsets(), [480, 720]);
+        await page.reload();
+        await restoreOldPosition();
+        assert.deepEqual(await offsets(), [0, 0], pathname + ' 原生刷新应同时抵消文档和帖子区域滚动');
+        await page.keyboard.press('Escape');
+        await restoreOldPosition();
+    }
+
+    const search = new URL('/app/search', url).href;
+    await page.goto(search);
+    await page.goBack();
+    assert.equal((await offsets())[0], 480, '后退至刚刚重载过的板块仍应还原阅读位置');
+    await page.goForward();
+    assert.equal(page.url(), search);
+    await page.reload();
+    await restoreOldPosition();
+    assert.deepEqual(await offsets(), [480, 720], '非阅读页面的刷新不应接管滚动');
 });

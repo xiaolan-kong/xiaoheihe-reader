@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.2
+// @version      0.5.3
 // @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
@@ -333,6 +333,14 @@
             padding:12px; background:#fff; color:#20282f; border:1px solid #e5e9ec; border-radius:9px;
             font:14px/1.4 system-ui,"Microsoft YaHei",sans-serif;
         }
+        /* The native sticky search starts at 80px and is 42px tall. */
+        #page-bbs-community:has(#xhr-board-nav) > .bbs-community__search-module { z-index:43; }
+        #page-bbs-community .bbs-community__search-module ~ .content > #xhr-board-nav {
+            top:130px; max-height:calc(100dvh - 142px);
+        }
+        #page-bbs-community .bbs-community__search-module .search__pull-list {
+            box-sizing:border-box; max-height:calc(100dvh - 142px); overscroll-behavior:contain;
+        }
         #xhr-board-nav .xhr-board-head { flex:none; display:grid; gap:8px; padding:0 2px 10px; border-bottom:1px solid #e8edef; }
         #xhr-board-nav .xhr-board-head strong { font-weight:650; font-size:15px; }
         #xhr-board-nav .xhr-board-picker { display:none; }
@@ -396,6 +404,9 @@
     `);
 
     const pageRoots = {list:'#page-bbs-community', board:'#page-topic-link', post:'#page-bbs-link'};
+    const toolsRows = {list:'.bbs-community__search-module', board:'.topic-link__filter-row', post:'.hb-bbs-link__header'};
+    const wideTools = matchMedia('(min-width:1340px)');
+    let compactHeader = GM_getValue('compactHeader', false);
     let pageTools;
 
     function pageScrollContent() {
@@ -415,28 +426,12 @@
         else resetPageScroll();
     }
 
-    const refreshKey = 'xhr-refresh-at-top';
-    let refreshAddress;
-    try {
-        const saved = sessionStorage.getItem(refreshKey);
-        if (saved) {
-            sessionStorage.removeItem(refreshKey);
-            if (saved === location.href && performance.getEntriesByType('navigation')[0]?.type === 'reload') refreshAddress = saved;
-        }
-    } catch { /* Scrolling before reload also works without session storage. */ }
-
-    function reloadAtTop() {
-        resetPageScroll();
-        try { sessionStorage.setItem(refreshKey, location.href); } catch { /* Optional reload marker. */ }
-        location.reload();
-    }
-
     function keepRefreshAtTop() {
+        const address = location.href;
         const controller = new AbortController();
         const options = {capture:true, passive:true, signal:controller.signal};
         let settleTimer, firstPostObserver;
         const release = () => {
-            refreshAddress = null;
             controller.abort();
             clearTimeout(settleTimer);
             clearTimeout(deadline);
@@ -444,7 +439,7 @@
         };
         const deadline = setTimeout(release, 5000);
         const restore = event => {
-            if (refreshAddress !== location.href) return release();
+            if (location.href !== address) return release();
             const content = pageScrollContent();
             if (event?.type === 'scroll' && event.target !== document && event.target !== window && !event.target.contains?.(content)) return;
             resetPageScroll(content);
@@ -471,9 +466,13 @@
         else window.addEventListener('pageshow', settle, {...options, once:true});
     }
 
+    function toolsHostSelector() {
+        return compactHeader && !wideTools.matches ? pageRoots[pageType] + ' ' + toolsRows[pageType] : '#app > .nav .nav-content';
+    }
+
     function mountPageTools() {
-        const header = document.querySelector('#app > .nav .nav-content');
-        const host = header || document.querySelector(pageRoots[pageType]);
+        if (!pageType) return;
+        const host = document.querySelector(toolsHostSelector()) || document.querySelector(pageRoots[pageType]);
         if (!host || pageTools?.parentElement === host) return;
         if (!pageTools) {
             pageTools = document.createElement('div');
@@ -482,12 +481,13 @@
             pageTools.setAttribute('aria-label', '页面工具');
             pageTools.innerHTML = '<button type="button" aria-label="刷新" title="刷新当前页"><span aria-hidden="true">↻</span></button>' +
                 '<button type="button" aria-label="回到顶部" title="回到顶部"><span aria-hidden="true">↑</span></button>';
-            pageTools.firstElementChild.onclick = reloadAtTop;
+            pageTools.firstElementChild.onclick = () => location.reload();
             pageTools.lastElementChild.onclick = goToPageTop;
         }
-        if (header) header.insertBefore(pageTools, header.querySelector(':scope > .nav-actions'));
-        else host.prepend(pageTools);
+        if (host.matches(pageRoots[pageType])) host.prepend(pageTools);
+        else host.insertBefore(pageTools, host.querySelector(':scope > .nav-actions'));
     }
+    wideTools.addEventListener('change', mountPageTools);
 
     const CARD_SELECTOR = ':is(.bbs-home__content-item, .topic-link__item)';
     const cardLink = ':scope > a.hb-cpt__bbs-list-content[href]';
@@ -507,6 +507,22 @@
         #xhr-page-tools button:hover { color:#185c52; background:#edf5f2; }
         #xhr-page-tools button:focus-visible { outline:2px solid #30796c; outline-offset:1px; }
         html[data-xhr-page] #app > .nav .nav-links { min-width:0; overflow-x:auto; scrollbar-width:none; }
+        html[data-xhr-compact-header] #app > .nav .nav-links,
+        html[data-xhr-compact-header] #app > .nav .nav-actions > .publish-btn { display:none !important; }
+        html[data-xhr-compact-header] #app > .nav .nav-actions { margin-inline-start:auto; }
+        html[data-xhr-compact-header] #app > .nav .nav-user { border-inline-start:0; padding-inline-start:0; }
+        html[data-xhr-compact-header] #app > .nav .nav-user::before { display:none; }
+        @media (max-width:1339.98px) {
+            .bbs-community__search-module:has(> #xhr-page-tools), .hb-bbs-link__header:has(> #xhr-page-tools) {
+                display:flex; align-items:center; gap:8px;
+            }
+            .bbs-community__search-module:has(> #xhr-page-tools) > .search-input-wrap,
+            .hb-bbs-link__header:has(> #xhr-page-tools) > .page-header__container {
+                flex:1 1 0; min-width:0; width:auto;
+            }
+            .topic-link__filter-row > #xhr-page-tools { margin-inline-start:6px; }
+            .topic-link__filter-row:has(> #xhr-page-tools) > .topic-link__filter-tabs { flex:1; min-width:0; }
+        }
         @media (min-width:1340px) {
             #xhr-page-tools {
                 position:fixed; right:max(12px, calc((100vw - 1340px) / 2)); bottom:clamp(24px, 8vh, 84px);
@@ -765,12 +781,33 @@
         return { controller, blockAutoplay };
     }
 
+    // The site's image/text renderer keeps paragraph breaks as literal newlines.
+    function formatImageTextParagraphs(content) {
+        for (const node of [...content.childNodes]) {
+            if (node.nodeType !== Node.TEXT_NODE) continue;
+            const parts = node.data.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
+            if (parts.length === 1) continue;
+            const fragment = document.createDocumentFragment();
+            parts.forEach((part, index) => {
+                if (index % 2 === 0) fragment.append(part);
+                else {
+                    const gap = document.createElement('span');
+                    gap.className = 'xhr-paragraph-gap';
+                    gap.textContent = part;
+                    fragment.append(gap);
+                }
+            });
+            node.replaceWith(fragment);
+        }
+    }
+
     function updateDetail(root = document) {
         detailBinding ??= bindDetailDocument();
         function visit(selector, apply) {
             if (root.matches?.(selector)) apply(root);
             root.querySelectorAll(selector).forEach(apply);
         }
+        visit('.image-text__content', formatImageTextParagraphs);
         visit('video', detailBinding.blockAutoplay);
         visit(detailLinkSelector, anchor => {
             if (!anchor.closest('.post__content, .image-text__content, .link-comment, .bbs-video__content-wrapper')) return;
@@ -800,12 +837,14 @@
 
     GM_addStyle(`
         html[data-xhr-page="post"][data-xhr-hide-side] #page-bbs-link.layout-normal {
-            max-width:760px; margin-inline:auto;
+            max-width:1200px; margin-inline:auto;
         }
         #page-bbs-link, #post-static {
-            --xhr-prose-width:704px;
+            --xhr-prose-width:960px;
             --xhr-media-height:min(56dvh, 440px);
         }
+        #page-bbs-link > .content > .list { min-width:0; }
+        #page-bbs-link .hb-bbs-link__content { container-type:inline-size; }
         #page-bbs-link :is(.post__container, .image-text__container, .hb-bbs__video, .link-comment, .hb-bbs-link__reply-target),
         #post-static {
             box-sizing:border-box; width:100%; max-width:var(--xhr-prose-width); margin-inline:auto;
@@ -814,7 +853,7 @@
             padding-inline:clamp(12px, 2.1vw, 24px);
         }
         #page-bbs-link :is(.image-text__content, .post__content, .bbs-video__content-wrapper), #post-static {
-            font:400 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; color:#303942;
+            font:400 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; color:#303942;
             word-break:normal; overflow-wrap:anywhere;
         }
         #page-bbs-link .link-section-title, #post-static h1 {
@@ -839,7 +878,25 @@
         #page-bbs-link .post_header-image-item {
             position:static; display:block; width:auto; height:auto; max-width:100%; max-height:min(34dvh, 260px); margin-inline:auto;
         }
-        #page-bbs-link .image-text__header-image .header-image__container { max-height:var(--xhr-media-height); }
+        #page-bbs-link .image-text__header-image .header-image__container { max-height:min(33dvh, 280px); }
+        #page-bbs-link .header-image__item-image { max-width:100%; max-height:100%; }
+        #page-bbs-link .image-text__content br + br { display:block; content:""; margin-top:7px; }
+        #page-bbs-link .image-text__content br + br + br { display:none; }
+        #page-bbs-link .image-text__content .xhr-paragraph-gap { display:block; height:7px; white-space:normal; }
+        @container (min-width:840px) {
+            #page-bbs-link .hb-bbs-image-text:has(> .image-text__header-image) {
+                display:grid; grid-template-columns:minmax(0, .44fr) minmax(0, 1fr);
+                align-items:start; gap:clamp(20px, 2vw, 32px); padding:8px 8px 18px;
+            }
+            #page-bbs-link .hb-bbs-image-text > .image-text__header-image {
+                position:sticky; top:8px; min-width:0;
+            }
+            #page-bbs-link .image-text__header-image .header-image__container { max-height:var(--xhr-media-height); }
+            #page-bbs-link .image-text__header-image + .image-text__container {
+                min-width:0; padding:0; margin:0;
+            }
+        }
+        #page-bbs-link .hb-bbs-link__container { scroll-padding-block-end:64px; }
         #page-bbs-link .hb-article .img-media {
             display:grid; place-items:center; max-height:var(--xhr-media-height); margin:10px auto 0;
         }
@@ -890,6 +947,13 @@
         applySidebarPreference();
     });
 
+    GM_registerMenuCommand('切换精简 / 完整顶栏', () => {
+        compactHeader = !compactHeader;
+        GM_setValue('compactHeader', compactHeader);
+        document.documentElement.toggleAttribute('data-xhr-compact-header', Boolean(pageType && compactHeader));
+        mountPageTools();
+    });
+
     GM_registerMenuCommand('显示 / 隐藏纯插眼评论', () => {
         hidePureCy = !hidePureCy;
         GM_setValue('hidePureCy', hidePureCy);
@@ -918,6 +982,7 @@
             const side = document.querySelector('#page-bbs-community > .content > .cpt-right-side, #page-topic-link > .topic-link__content > .cpt-right-side, #page-bbs-link > .content > .cpt-right-side');
             const sideState = side ? (side.getBoundingClientRect().width ? '可见' : '已收起') : '未找到';
             lines.push('推荐右栏：' + sideState);
+            lines.push('网站顶栏：' + (compactHeader ? '精简' : '完整'));
         }
         window.alert(lines.join('\n'));
     });
@@ -935,6 +1000,7 @@
     let startupStyleInstalled = false;
     function syncRoute() {
         if (!document.documentElement || currentPath === location.pathname) return false;
+        const isReload = currentPath === undefined && performance.getEntriesByType('navigation')[0]?.type === 'reload';
         observer.disconnect();
         const fromBoard = pageType === 'board';
         if (pageType === 'post') leaveDetail();
@@ -962,9 +1028,11 @@
                 startupStyleInstalled = true;
             }
         } else delete document.documentElement.dataset.xhrPage;
-        pendingComments = pageType === 'post' && location.hash === commentHash && location.href !== refreshAddress;
+        pendingComments = pageType === 'post' && location.hash === commentHash && !isReload;
+        if (pageType && isReload) keepRefreshAtTop();
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
+        document.documentElement.toggleAttribute('data-xhr-compact-header', Boolean(pageType && compactHeader));
         if (pageType) mountPageTools();
         else pageTools?.remove();
         mountBoardNav();
@@ -1044,11 +1112,12 @@
 
     const observer = new MutationObserver(records => {
         if (!syncRoute() && pageType) {
-            if (!pageTools?.isConnected || !pageTools.parentElement.matches('#app > .nav .nav-content')) mountPageTools();
+            if (!pageTools?.isConnected || !pageTools.parentElement.matches(toolsHostSelector())) mountPageTools();
             if (isFeedPage() && !currentNav?.isConnected) mountBoardNav();
             const changedCards = new Set();
             for (const record of records) {
                 const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+                if (pageType === 'post' && element?.matches('.image-text__content')) formatImageTextParagraphs(element);
                 if (syncHomeBoards && (element?.closest('.bbs-home__topic-list-wrapper') ||
                     [...record.addedNodes].some(n => n.nodeType === 1 && (n.matches('.bbs-home__topic-list-wrapper') || n.querySelector('.bbs-home__topic-list-wrapper'))))) {
                     syncHomeBoards();
@@ -1084,5 +1153,4 @@
         onNavigation();
     });
     onNavigation();
-    if (refreshAddress) keepRefreshAtTop();
 })();

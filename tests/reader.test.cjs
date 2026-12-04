@@ -132,7 +132,9 @@ async function mockCommunity(page, {loading = false} = {}) {
             '.page-header--right{margin-left:auto}.page-header__share-btn{display:block;width:16px;height:16px}' +
             '.bbs-new-style-bottom__main-row,.bbs-new-style-bottom__actions{display:flex;align-items:center}' +
             '.bbs-new-style-bottom__spacer{flex:1}.bbs-new-style-bottom__like{margin-left:14px}</style>';
-        const header = '<nav class="nav"><div class="nav-content"><a>小黑盒</a><div class="nav-actions"><button>个人中心</button></div></div></nav>';
+        const header = '<nav class="nav"><div class="nav-content"><a class="nav-icon" href="/">小黑盒</a>' +
+            '<div class="nav-links"><button>社区</button></div><div class="nav-actions"><button class="publish-btn">发布内容</button>' +
+            '<details class="nav-user"><summary>头像</summary><a href="/profile">个人主页</a></details></div></div></nav>';
         const loader = loading ? '<style>.website-loading{position:fixed;inset:0;z-index:99999;background:#000}</style><div class="website-loading"></div>' : '';
         return route.fulfill({ contentType:'text/html; charset=utf-8', body:'<!doctype html>' + style + '<div id="app">' + loader + header + content + '</div>' });
     });
@@ -145,6 +147,31 @@ async function assertLikeBesideComments(card) {
     assert.ok(gap >= 0 && gap <= 16, '点赞与评论的横向间距 ' + gap);
     assert.ok(Math.abs(like.y + like.height / 2 - comments.y - comments.height / 2) <= 2, '点赞与评论同排');
 }
+
+test('精简顶栏保留可操作的个人菜单，跨页、刷新后保留，也可恢复', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page);
+    await page.goto(home);
+    const header = page.locator('#app > .nav');
+    const toggle = () => page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+    const publish = header.getByText('发布内容');
+    assert.ok(await publish.isVisible());
+    await toggle();
+    for (const pathname of [home, site + boardPath, site + '/app/bbs/link/101']) {
+        await page.goto(pathname);
+        assert.ok(await header.getByRole('link', {name:'小黑盒'}).isVisible());
+        assert.equal(await publish.isVisible(), false);
+        assert.equal(await header.locator('.nav-links').isVisible(), false);
+        await header.getByText('头像').click();
+        assert.ok(await header.getByRole('link', {name:'个人主页'}).isVisible());
+        await header.getByText('头像').click();
+    }
+    await page.reload();
+    assert.equal(await publish.isVisible(), false);
+    await toggle();
+    assert.ok(await publish.isVisible());
+    assert.ok(await header.getByRole('button', {name:'社区'}).isVisible());
+});
 
 test('卡片点击缩略图及标题直接进入原帖，保留动态评论和点赞排版', async t => {
     const page = await testPage(t);
@@ -441,6 +468,86 @@ test('带评论锚点的旧网址保留定位，转换后的正文链接走站�
     await page.waitForURL(site + '/app/bbs/link/102');
     await page.getByText('完整正文 102', {exact:true}).waitFor();
     assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
+});
+
+test('公开站精简顶栏保留登录，三种页宽下页面工具与原站控件互不遮挡', {skip:!process.env.XHR_LIVE}, async t => {
+    const page = await testPage(t);
+    const header = page.locator('#app > .nav');
+    await page.goto(home, {waitUntil:'domcontentloaded'});
+    await header.locator('.nav-links').waitFor();
+    await page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+    const cases = [
+        [home, '.bbs-community__search-module', '.search-input-wrap input'],
+        [site + boardPath, '.topic-link__filter-row', '.topic-link__sorter'],
+        [site + '/app/bbs/link/198037382', '.hb-bbs-link__header', '[data-xhr-jump]'],
+    ];
+    for (const [url, row, neighbor] of cases) {
+        if (page.url() !== url) await page.goto(url, {waitUntil:'domcontentloaded'});
+        for (const width of [390, 900, 1400]) {
+            await page.setViewportSize({width, height:850});
+            const host = width === 1400 ? '#app > .nav .nav-content' : row;
+            const tools = page.locator(host + ' > #xhr-page-tools');
+            await tools.waitFor();
+            const neighborSelector = row + ' ' + neighbor;
+            await page.locator(neighborSelector).first().waitFor();
+            const hits = await page.evaluate(selectors => selectors.map(selector => {
+                const el = document.querySelector(selector);
+                const rect = el.getBoundingClientRect();
+                const front = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                return el.contains(front) ? '命中' : front?.id || front?.className || '超出视口';
+            }), [host + ' > #xhr-page-tools button:last-child', '#app > .nav .login-btn', neighborSelector]);
+            if (row === '.hb-bbs-link__header' && hits.includes('t_mask')) {
+                t.diagnostic(width + 'px 匿名帖页有站点验证层，仅核对控件尺寸及相对位置');
+                const [a, b] = await Promise.all([tools.boundingBox(), page.locator(neighborSelector).boundingBox()]);
+                assert.ok(a.width > 0 && b.width > 0 && (a.x >= b.x + b.width || a.y >= b.y + b.height));
+            } else {
+                assert.deepEqual(hits, ['命中', '命中', '命中'], row + ' ' + width + 'px');
+            }
+            assert.equal(await header.locator('.nav-links').isVisible(), false);
+            assert.ok(await header.locator('.nav-icon').isVisible());
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), row + ' ' + width);
+        }
+    }
+});
+
+test('首页搜索覆盖侧栏，关闭后可继续选择板块', {skip:!process.env.XHR_LIVE}, async t => {
+    const page = await testPage(t);
+    const nav = boardNavigation(page);
+    const search = page.locator('#page-bbs-community .bbs-community__search-module');
+    const input = search.getByRole('textbox');
+    const panel = search.locator('.search__pull-list');
+    await page.goto(home, {waitUntil:'domcontentloaded'});
+    await nav.waitFor();
+    for (const width of [390, 900, 1440]) {
+        await page.setViewportSize({width, height:850});
+        for (const offset of [0, 500]) {
+            await page.evaluate(y => window.scrollTo(0, y), offset);
+            await page.waitForFunction(y => Math.abs(scrollY - y) <= 1, offset);
+            const [field, sidebar] = await Promise.all([input.boundingBox(), nav.boundingBox()]);
+            assert.ok(sidebar.y >= field.y + field.height, '首页目录应停在原站搜索框下方');
+            // The left edge previously hit the sticky board menu after scrolling.
+            await input.click({position:{x:8, y:12}});
+            await panel.locator('.search-pull__found-item, .hot-rank__list-item').first().waitFor();
+            assert.ok(await panel.evaluate(el => {
+                const rect = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(rect.left + 24, rect.top + 36));
+            }), '搜索下拉的左半边应能收到点击');
+            await page.mouse.click(2, 140);
+            await panel.waitFor({state:'hidden'});
+        }
+        if (width === 390) await nav.getByRole('button', {name:'选择板块'}).click();
+        await nav.getByRole('button', {name:'设置常用板块'}).click();
+        await nav.getByRole('button', {name:'完成设置'}).click();
+        if (width === 390) await nav.getByRole('button', {name:'选择板块'}).click();
+    }
+    await input.fill('Steam');
+    const suggestion = panel.locator('button.suggestion__item').first();
+    await suggestion.click({position:{x:16, y:12}});
+    await page.waitForURL(url => url.pathname === '/app/search/list' && !!url.searchParams.get('q'));
+    await page.goBack();
+    await input.fill('Steam');
+    await input.press('Enter');
+    await page.waitForURL(url => url.pathname === '/app/search/list' && url.searchParams.get('q') === 'Steam');
 });
 
 test('公开首页三档布局、板块同文档导航与历史、刷新及回顶', {skip:!process.env.XHR_LIVE}, async t => {
