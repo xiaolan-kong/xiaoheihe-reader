@@ -1,8 +1,9 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.5
-// @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
+// @version      0.5.6
+// @license      允许安装和使用本脚本。修改或再分发须另获授权。
+// @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。支持精简顶栏、过滤纯插眼评论和视频手动播放。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
 // @run-at       document-start

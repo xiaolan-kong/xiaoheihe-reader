@@ -1,12 +1,23 @@
 # 小黑盒 · 看帖
 
-给小黑盒 PC 社区用的 Tampermonkey 用户脚本。**0.5.5** 支持常用板块、精简顶栏和桌面图文双栏。点击列表里的标题或配图直接打开原帖。
+给小黑盒 PC 社区用的 Tampermonkey 用户脚本。**0.5.6** 支持常用板块、精简顶栏和桌面图文双栏。点击列表里的标题或配图直接打开原帖。
 
 ## 安装
 
 1. 在浏览器中打开 Tampermonkey 管理面板。首次安装选“添加新脚本”，从旧版升级就打开已有的“小黑盒 · 看帖”。
 2. 用 [xiaoheihe-reader.user.js](./xiaoheihe-reader.user.js) 的完整内容替换编辑器内容，按 Ctrl+S 保存。Chrome 的 Tampermonkey 扩展详情页需开启“允许用户脚本（Allow User Scripts）”。
 3. 打开或刷新[小黑盒社区](https://www.xiaoheihe.cn/app/bbs/home)。脚本随页面运行，无需构建。
+
+## 发布到 Greasy Fork
+
+在已有脚本的「源代码同步」页面填写下面两项，选择「自动」和 Markdown，点「更新设置并立即同步」。
+
+| 表单项 | 同步地址 |
+| --- | --- |
+| 脚本代码 | `https://raw.githubusercontent.com/xiaolan-kong/xiaoheihe-reader/main/xiaoheihe-reader.user.js` |
+| 默认附加信息 | `https://raw.githubusercontent.com/xiaolan-kong/xiaoheihe-reader/main/GreasyFork.zh-CN.md` |
+
+以后发布新版时，递增脚本头的 `@version`，同步更新 `package.json` 和 `package-lock.json`，测试通过后提交到 `main`。用对应的 Git 标签（例如 `v0.5.6`）标记发布提交。同步地址一直指向 `main`，Greasy Fork 从该分支读取新版，油猴从 Greasy Fork 检查更新。[官方改写规则](https://greasyfork.org/zh-CN/help/rewriting)
 
 ## 怎么看帖
 
