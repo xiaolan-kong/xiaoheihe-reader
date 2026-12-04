@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.3
+// @version      0.5.4
 // @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
@@ -472,6 +472,8 @@
 
     function mountPageTools() {
         if (!pageType) return;
+        const logo = document.querySelector('#app > .nav a.nav-icon:not([aria-label], [aria-labelledby], [title])');
+        if (logo && !logo.textContent.trim()) logo.setAttribute('aria-label', '小黑盒首页');
         const host = document.querySelector(toolsHostSelector()) || document.querySelector(pageRoots[pageType]);
         if (!host || pageTools?.parentElement === host) return;
         if (!pageTools) {
@@ -507,11 +509,66 @@
         #xhr-page-tools button:hover { color:#185c52; background:#edf5f2; }
         #xhr-page-tools button:focus-visible { outline:2px solid #30796c; outline-offset:1px; }
         html[data-xhr-page] #app > .nav .nav-links { min-width:0; overflow-x:auto; scrollbar-width:none; }
-        html[data-xhr-compact-header] #app > .nav .nav-links,
-        html[data-xhr-compact-header] #app > .nav .nav-actions > .publish-btn { display:none !important; }
-        html[data-xhr-compact-header] #app > .nav .nav-actions { margin-inline-start:auto; }
-        html[data-xhr-compact-header] #app > .nav .nav-user { border-inline-start:0; padding-inline-start:0; }
-        html[data-xhr-compact-header] #app > .nav .nav-user::before { display:none; }
+        html[data-xhr-compact-header] {
+            #app > .nav {
+                position:fixed; inset:19px 12px auto; width:auto; height:36px; padding:0;
+                z-index:510; background:transparent; box-shadow:none; backdrop-filter:none; pointer-events:none;
+            }
+            #app > .nav .nav-links, #app > .nav .publish-btn, #app > .nav .nav-user::after { display:none !important; }
+            #app > .nav :is(.nav-icon, .nav-actions, #xhr-page-tools) { pointer-events:auto; }
+            #app > .nav .nav-actions { margin-inline-start:auto; }
+            #app > .nav .nav-user { margin-left:0; }
+            #app > main { min-height:100dvh; }
+            #page-bbs-community::before { height:82px; }
+            #page-bbs-community > .bbs-community__search-module { top:16px; }
+            #page-bbs-community .list::before, #page-bbs-community .right { top:74px; }
+            #page-bbs-community .bbs-community__search-module ~ .content > #xhr-board-nav { top:66px; max-height:calc(100dvh - 78px); }
+            #page-bbs-community .bbs-community__search-module .search__pull-list { max-height:calc(100dvh - 78px); }
+            #page-topic-link::before { height:76px; }
+            #page-topic-link #xhr-board-nav { top:16px; max-height:calc(100dvh - 28px); }
+            #page-topic-link .topic-link__header, #page-topic-link .topic-link__right { top:16px; }
+            #page-topic-link .topic-link__filter-row { top:76px; }
+            #page-bbs-link > .content > .right { top:16px; }
+            #page-bbs-link .hb-bbs-link__header { top:0; }
+            #page-bbs-link.layout-normal > .content > .list { min-height:calc(100dvh - 32px); }
+        }
+        /* When the side gutters cannot hold the native controls, share the page's first action row. */
+        @media (max-width:1439.98px) {
+            html[data-xhr-compact-header] {
+                --xhr-account-space:clamp(0px, calc((1460px - 100vw) / 2), 116px);
+                #app > .nav { left:auto; }
+                #app > .nav .nav-content { gap:4px; }
+                #app > .nav .nav-icon { width:52px; }
+                #app > .nav .login-btn { min-width:0; padding-inline:8px; }
+                #app > .nav .nav-user-trigger { padding-inline:2px; gap:2px; }
+                &[data-xhr-page="post"] #app > .nav { top:16px; }
+                #page-bbs-community > .bbs-community__search-module,
+                #page-bbs-link .hb-bbs-link__header { box-sizing:border-box; padding-inline-end:var(--xhr-account-space); }
+            }
+        }
+        @media (min-width:761px) and (max-width:1439.98px) {
+            html[data-xhr-compact-header] #page-topic-link .topic-link__header { padding-inline-end:var(--xhr-account-space); }
+        }
+        @media (max-width:760px) {
+            html[data-xhr-compact-header] #page-topic-link #xhr-board-nav .xhr-board-head { padding-inline-end:var(--xhr-account-space); }
+            html[data-xhr-compact-header] #page-topic-link:has(#xhr-board-nav) .topic-link__header { top:60px; }
+            html[data-xhr-compact-header] #page-topic-link:has(#xhr-board-nav) .topic-link__filter-row { top:120px; }
+        }
+        @media (max-width:460px) {
+            html[data-xhr-compact-header] {
+                --xhr-account-space:84px;
+                #app > .nav .nav-icon { width:26px; overflow:hidden; }
+                #app > .nav .nav-icon svg { flex:none; width:82px; clip-path:inset(0 62px 0 0); }
+                #page-bbs-link .hb-bbs-link__header { gap:4px; }
+                #page-bbs-link .hb-bbs-link__header > .page-header__container { padding-inline:6px; }
+                #page-bbs-link .page-header__back-btn { padding-inline:4px; min-width:0; }
+                #page-bbs-link .page-header__user-info { min-width:0; overflow-x:auto; scrollbar-width:none; }
+                #page-bbs-link .page-header--right:has(> [data-xhr-jump]) { gap:6px; }
+                #page-bbs-link [data-xhr-jump] { padding-inline:4px; }
+                #page-bbs-link #xhr-page-tools { flex-direction:column; }
+                #page-bbs-link #xhr-page-tools button { width:30px; height:24px; font-size:18px; }
+            }
+        }
         @media (max-width:1339.98px) {
             .bbs-community__search-module:has(> #xhr-page-tools), .hb-bbs-link__header:has(> #xhr-page-tools) {
                 display:flex; align-items:center; gap:8px;

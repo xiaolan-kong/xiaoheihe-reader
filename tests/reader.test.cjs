@@ -159,12 +159,15 @@ test('精简顶栏保留可操作的个人菜单，跨页、刷新后保留，�
     await toggle();
     for (const pathname of [home, site + boardPath, site + '/app/bbs/link/101']) {
         await page.goto(pathname);
-        assert.ok(await header.getByRole('link', {name:'小黑盒'}).isVisible());
         assert.equal(await publish.isVisible(), false);
         assert.equal(await header.locator('.nav-links').isVisible(), false);
-        await header.getByText('头像').click();
-        assert.ok(await header.getByRole('link', {name:'个人主页'}).isVisible());
-        await header.getByText('头像').click();
+        for (const width of [390, 1400]) {
+            await page.setViewportSize({width, height:850});
+            await page.getByRole('link', {name:'小黑盒', exact:true}).click({trial:true});
+            await page.getByText('头像', {exact:true}).click();
+            await page.getByRole('link', {name:'个人主页'}).click({trial:true});
+            await page.getByText('头像', {exact:true}).click();
+        }
     }
     await page.reload();
     assert.equal(await publish.isVisible(), false);
@@ -470,42 +473,72 @@ test('带评论锚点的旧网址保留定位，转换后的正文链接走站�
     assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');
 });
 
-test('公开站精简顶栏保留登录，三种页宽下页面工具与原站控件互不遮挡', {skip:!process.env.XHR_LIVE}, async t => {
+test('公开站精简顶栏释放页面高度，三种页宽下登录、页面工具与原站控件互不遮挡', {skip:!process.env.XHR_LIVE}, async t => {
     const page = await testPage(t);
-    const header = page.locator('#app > .nav');
-    await page.goto(home, {waitUntil:'domcontentloaded'});
-    await header.locator('.nav-links').waitFor();
-    await page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
     const cases = [
-        [home, '.bbs-community__search-module', '.search-input-wrap input'],
-        [site + boardPath, '.topic-link__filter-row', '.topic-link__sorter'],
-        [site + '/app/bbs/link/198037382', '.hb-bbs-link__header', '[data-xhr-jump]'],
+        [home, '.bbs-community__search-module', '.search-input-wrap input', '.bbs-home__content-item'],
+        [site + boardPath, '.topic-link__filter-row', '.topic-link__sorter', '.topic-link__item'],
+        [site + '/app/bbs/link/198037382', '.hb-bbs-link__header', '[data-xhr-jump]', '#page-bbs-link > .content > .list'],
     ];
-    for (const [url, row, neighbor] of cases) {
-        if (page.url() !== url) await page.goto(url, {waitUntil:'domcontentloaded'});
+    const toggle = () => page.evaluate(async () => {
+        window.readerMenus['切换精简 / 完整顶栏']();
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    for (const [url, row, neighbor, content] of cases) {
+        await page.goto(url, {waitUntil:'domcontentloaded'});
+        const post = row === '.hb-bbs-link__header';
+        const first = page.locator(content).first();
+        await first.waitFor();
+        const actionRow = page.locator(row);
+        const neighborSelector = row + ' ' + neighbor;
+        await page.locator(neighborSelector).first().waitFor();
         for (const width of [390, 900, 1400]) {
             await page.setViewportSize({width, height:850});
-            const host = width === 1400 ? '#app > .nav .nav-content' : row;
-            const tools = page.locator(host + ' > #xhr-page-tools');
-            await tools.waitFor();
-            const neighborSelector = row + ' ' + neighbor;
-            await page.locator(neighborSelector).first().waitFor();
-            const hits = await page.evaluate(selectors => selectors.map(selector => {
-                const el = document.querySelector(selector);
-                const rect = el.getBoundingClientRect();
-                const front = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-                return el.contains(front) ? '命中' : front?.id || front?.className || '超出视口';
-            }), [host + ' > #xhr-page-tools button:last-child', '#app > .nav .login-btn', neighborSelector]);
-            if (row === '.hb-bbs-link__header' && hits.includes('t_mask')) {
-                t.diagnostic(width + 'px 匿名帖页有站点验证层，仅核对控件尺寸及相对位置');
-                const [a, b] = await Promise.all([tools.boundingBox(), page.locator(neighborSelector).boundingBox()]);
-                assert.ok(a.width > 0 && b.width > 0 && (a.x >= b.x + b.width || a.y >= b.y + b.height));
-            } else {
-                assert.deepEqual(hits, ['命中', '命中', '命中'], row + ' ' + width + 'px');
+            await page.waitForFunction(w => innerWidth === w, width);
+            const normal = await first.boundingBox();
+            const normalRow = await actionRow.boundingBox();
+            const oldHeader = await page.locator('#app > .nav').boundingBox();
+            await toggle();
+            const compact = await first.boundingBox();
+            const compactRow = await actionRow.boundingBox();
+            const gained = normal.y - compact.y;
+            assert.ok(gained >= oldHeader.height - 1, width + 'px ' + content + ' 只上移 ' + gained + 'px');
+            if (post) {
+                assert.ok(compact.height >= normal.height + gained - 2, '帖子内容上移后还应增加可用高度');
             }
-            assert.equal(await header.locator('.nav-links').isVisible(), false);
-            assert.ok(await header.locator('.nav-icon').isVisible());
-            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), row + ' ' + width);
+            for (const offset of post ? [0] : [0, 500]) {
+                await page.evaluate(y => scrollTo({top:y, behavior:'instant'}), offset);
+                await page.waitForFunction(y => Math.abs(scrollY - y) <= 1, offset);
+                const hits = await page.evaluate(selectors => selectors.map(selector => {
+                    const el = document.querySelector(selector);
+                    const rect = el.getBoundingClientRect();
+                    const front = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                    return el.contains(front) ? '命中' : front?.id || front?.className || '超出视口';
+                }), ['.nav-icon', '.login-btn', '#xhr-page-tools button:last-child', neighborSelector]);
+                if (post && hits.includes('t_mask')) {
+                    t.diagnostic(width + 'px 匿名原帖显示验证层，此时仅核对布局尺寸');
+                } else {
+                    assert.deepEqual(hits, Array(4).fill('命中'), row + ' ' + width + 'px scroll=' + offset);
+                }
+                if (url === home && offset) {
+                    await page.locator(neighborSelector).first().click({position:{x:5, y:10}});
+                    const panel = actionRow.locator('.search__pull-list');
+                    await panel.waitFor();
+                    assert.ok(await panel.evaluate(el => {
+                        const box = el.getBoundingClientRect();
+                        return el.contains(document.elementFromPoint(box.left + 12, box.top + 24));
+                    }), '精简模式下搜索建议左侧也应能收到点击');
+                    await page.mouse.click(2, 840);
+                    await panel.waitFor({state:'hidden'});
+                }
+                assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横向溢出');
+            }
+            t.diagnostic(width + 'px ' + content + ' 顶部 ' + Math.round(normal.y) + '→' + Math.round(compact.y) +
+                '，操作行 ' + Math.round(normalRow.y) + '→' + Math.round(compactRow.y) +
+                (post ? '，阅读区高度 ' + Math.round(normal.height) + '→' + Math.round(compact.height) : ''));
+            await page.evaluate(() => scrollTo({top:0, behavior:'instant'}));
+            await toggle();
+            assert.ok(Math.abs((await first.boundingBox()).y - normal.y) <= 1, '完整模式应恢复原位置');
         }
     }
 });
