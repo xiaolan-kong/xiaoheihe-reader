@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.6
+// @version      0.6.3
 // @license      允许安装和使用本脚本。修改或再分发须另获授权。
-// @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。支持精简顶栏、过滤纯插眼评论和视频手动播放。
+// @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。可选灰阶深色或跟随系统，支持精简顶栏、过滤纯插眼评论和视频手动播放。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
 // @run-at       document-start
@@ -472,7 +472,7 @@
     }
 
     function mountPageTools() {
-        if (!pageType) return;
+        if (!isReaderPage()) return;
         const logo = document.querySelector('#app > .nav a.nav-icon:not([aria-label], [aria-labelledby], [title])');
         if (logo && !logo.textContent.trim()) logo.setAttribute('aria-label', '小黑盒首页');
         const host = document.querySelector(toolsHostSelector()) || document.querySelector(pageRoots[pageType]);
@@ -890,6 +890,50 @@
         }
     }
 
+    GM_addStyle(`
+        html[data-xhr-page="messages"] #app #page-message-center {
+            max-width:1232px;
+            .message-center__main { max-width:none; }
+            .message-center__aside { width:clamp(230px, 24vw, 310px); }
+            .message-chat__content { max-width:min(76%, 54ch); }
+        }
+        @media (max-width:720px) {
+            html[data-xhr-page="messages"] #app #page-message-center {
+                .message-center__main { flex-direction:column; }
+                .message-center__aside { display:grid; grid-template-columns:auto 1fr; width:100%; overflow:visible; }
+                .message-center__aside-title { position:static; height:auto; padding:10px 12px; align-self:center; }
+                .message-center__aside-title::after { content:none; }
+                .message-center__search-box { position:static; padding:6px 12px 6px 0; }
+                .message-center__conversation-list { grid-column:1 / -1; display:flex; gap:4px; min-width:0; overflow-x:auto; padding:0 8px 4px; }
+                .message-center__conversation-list .message-list-item { flex:0 0 auto; width:auto; max-width:11rem; padding:4px 8px; }
+                .message-center__conversation-list :is(.message-list-item__time, .message-list-item__text) { display:none; }
+                .message-center__content { min-height:0; }
+            }
+        }
+        html[data-xhr-dark][data-xhr-page="messages"] #app #page-message-center {
+            .message-center__main, .message-center__aside-title, .message-center__search-box, .message-home__tabs,
+            .message-content-header, .scroll-list__top-btn, .hb-cpt__loading.circle { background-color:var(--xhr-surface); color:var(--xhr-text); }
+            .hb-loading-spinner { background-color:var(--xhr-surface) !important; }
+            .message-center__search, .message-content-preview, .message-chat__content, .message-notify-item__card,
+            .message-discount__card, :is(.message-list-item, .comment-message-item, .follow-message-item):hover { background-color:var(--xhr-raised); }
+            .message-content-preview.message-type-1 .message-content-preview__post { background-color:var(--xhr-surface); }
+            .message-list-item.active { background-color:#424242; }
+            .message-center__search input, .message-list-item__title, .comment-message-item__username, .follow-message-item__username,
+            .message-notify-item__title, .message-discount__desc, .slide-tab__tab-item.active { color:var(--xhr-text); }
+            .message-chat__content, .comment-message-item__text, .message-content-preview__reply-text,
+            .message-content-preview__text, .message-notify-item__sender-name { color:var(--xhr-body); }
+            .message-center__search input::placeholder, .message-center__search .hb-icon, .message-list-item__time, .message-list-item__text,
+            .comment-message-item__time, .follow-message-item__desc, .message-content-preview__username, .message-chat__loading,
+            .message-notify-item__time, .message-notify-item__desc, .message-notify-item__footer, .message-discount__time,
+            .hb-empty_desc, .scroll-list__no-more-desc, .slide-tab__tab-item:not(.active) { color:var(--xhr-muted); }
+            .message-center__divider, .message-content-header::after, .message-home__tabs.underline::after, .message-notify-item__footer::before,
+            .comment-message-item + .comment-message-item::before, .follow-message-item + .follow-message-item::before,
+            .message-stranger__item + .message-stranger__item::before { background-color:var(--xhr-line); }
+            .message-center__aside-title::after, .slide-tab-tab__bar { background-color:var(--xhr-text); }
+            .message-center__search:focus-within { outline:1px solid var(--xhr-muted); }
+        }
+    `);
+
     function leaveDetail() {
         detailBinding?.controller.abort();
         detailBinding = null;
@@ -981,7 +1025,15 @@
         #page-bbs-link .link-comment { scroll-margin-top:calc(var(--xhr-post-toolbar-bottom, 72px) + 8px); }
         #page-bbs-link .comment-item__content { font-size:14px; line-height:1.55; word-break:normal; overflow-wrap:anywhere; }
         #page-bbs-link .children-item__comment-content { font-size:13px; line-height:1.55; }
-        #page-bbs-link .hb-bbs-link__reply-target { box-sizing:border-box; width:100%; }
+        #page-bbs-link .hb-bbs-link__reply-target {
+            box-sizing:border-box; width:100%; margin-block-start:8px;
+            background-color:var(--xhr-raised, #f5f6f7); border-top:1px solid var(--xhr-line, #cdd2d7);
+            box-shadow:0 -3px 9px rgb(0 0 0 / 9%);
+        }
+        #page-bbs-link .hb-bbs-link__reply-target > .link-reply { background-color:inherit; }
+        #page-bbs-link .hb-bbs-link__reply-target > .link-reply::before { content:none; }
+        #page-bbs-link .link-reply__input-wrapper { background-color:var(--xhr-canvas, white); }
+        #page-bbs-link .link-reply__input-wrapper:focus-within { outline:1px solid var(--xhr-muted, #66727c); }
         @media (max-width:460px) {
             #page-bbs-link .hb-bbs-link__reply-target { container-type:inline-size; padding-inline:0; }
             /* The native composer is fixed to the viewport on phones. Size it to the post column. */
@@ -1006,12 +1058,252 @@
         #page-bbs-link [data-xhr-jump]:focus-visible { outline:2px solid #2876b6; outline-offset:2px; }
     `);
 
+    GM_addStyle(`
+        html[data-xhr-page="creator"] :is(#page-creator-content-management, #page-creator-content-management-detail) {
+            box-sizing:border-box; width:calc(100% - 24px);
+            > .content > .list { min-width:0; }
+            @media (max-width:600px) {
+                .creator-content-item__image { width:76px; height:52px; }
+                .creator-content-item__data-wrapper { flex-wrap:wrap; gap:6px 10px; }
+                .creator-content-item__data-wrapper .creator-content-item__data-item { margin-left:0; }
+                .content-detail__section .content-detail__interaction-data-item { width:calc(50% - 12px); }
+            }
+        }
+        html[data-xhr-page="creator"][data-xhr-hide-side] .layout-normal > .content > .cpt-right-side { display:none; }
+        html[data-xhr-page="creator"][data-xhr-dark] :is(#page-creator-content-management, #page-creator-content-management-detail) {
+            > .content > .list, .creator-content-management__header, .creator-content-management__tabs,
+            .hb-cpt__slide-tab, .content-detail__content-wrapper, .page-header__container-bg, .hb-cpt__loading.circle,
+            .right-side-default :is(.qr-section, .app-link-item) { background-color:var(--xhr-surface); }
+            .hb-loading-spinner { background-color:var(--xhr-surface) !important; }
+            .hb-cpt__pagination--left { background:linear-gradient(to right,var(--xhr-surface),transparent); }
+            .hb-cpt__pagination--right { background:linear-gradient(to left,var(--xhr-surface),transparent); }
+            .creator-content-management__header, .creator-content-item__title, .slide-tab__tab-item.active, .page-header__back-btn,
+            .content-detail__title, .content-detail__section-header, .data-indicator__data,
+            .com-chart .nav, .right-side-default :is(.title, .app-link-item span) { color:var(--xhr-text); }
+            .slide-tab__tab-item, .sorter, .creator-content-item__type, .creator-content-item__create_at,
+            .creator-content-item__data-item, .creator-content-item__operation-item:not(.danger:hover), .scroll-list__no-more-desc,
+            .data-indicator__title, .com-chart .selection .text, .right-side-default :is(.subtitle, .footer-info span, .footer-link, .copyright-text, .report-text) { color:var(--xhr-muted); }
+            .creator-content-management__tabs::after, .content-management-home__content + .content-management-home__content::after {
+                background-color:var(--xhr-line);
+            }
+            .slide-tab-tab__bar { background-color:var(--xhr-text); }
+            .content-management-home__content:hover, .sorter:hover, .page-header__back-btn, .creator__data-indicator,
+            .creator-content-item__operation-item:hover, .creator__data-indicator.forbid-click:hover { background-color:var(--xhr-raised); }
+            .creator-content-item__operation-item:hover, .creator__data-indicator { box-shadow:0 0 0 1px var(--xhr-line); }
+            .creator__data-indicator:hover, .creator__data-indicator.active { background-color:#424242; }
+            .content-detail__content-wrapper, .content-detail__section { border-color:var(--xhr-line); }
+            .highcharts-background, .highcharts-tooltip-box { fill:var(--xhr-surface); }
+            .highcharts-axis-labels text, .highcharts-tooltip text { fill:var(--xhr-body) !important; }
+            .highcharts-grid-line, .highcharts-axis-line { stroke:var(--xhr-line); }
+        }
+    `);
+
     const commentHash = '#xhr-comments';
+    GM_addStyle(`
+        html[data-xhr-dark] {
+            --xhr-surface:#202428; --xhr-raised:#2b3035; --xhr-line:#383f45;
+            --xhr-text:#e3e8ec; --xhr-body:#cfd7dd; --xhr-muted:#a6b1ba; --xhr-link:#a8cbef;
+            --hb-general-color-bg-1:var(--xhr-line); --hb-general-color-bg-2:var(--xhr-raised);
+            --hb-general-color-bg-3:var(--xhr-canvas); --hb-general-color-bg-4:var(--xhr-surface);
+            --hb-general-color-text-1:var(--xhr-text); --hb-general-color-text-2:var(--xhr-body);
+            --hb-general-color-text-3:var(--xhr-muted); --hb-general-color-text-4:var(--xhr-muted);
+            --hb-general-color-text-5:var(--xhr-link); --hb-general-color-stroke-1:var(--xhr-line);
+            --el-bg-color:var(--xhr-surface); --el-bg-color-overlay:var(--xhr-raised);
+            --el-fill-color-blank:var(--xhr-raised); --el-fill-color-light:var(--xhr-raised);
+            --el-text-color-primary:var(--xhr-text); --el-text-color-regular:var(--xhr-body);
+            --el-text-color-secondary:var(--xhr-muted); --el-text-color-placeholder:var(--xhr-muted);
+            --el-border-color:var(--xhr-line); --el-border-color-light:var(--xhr-line);
+            color:var(--xhr-text);
+
+            body { color:var(--xhr-text); }
+            #app > .nav {
+                --nav-background:var(--xhr-surface); --nav-logo-color:var(--xhr-text);
+                --nav-link-color:var(--xhr-muted); --nav-link-hover-color:var(--xhr-text);
+                --nav-link-active-color:var(--xhr-text); --nav-user-arrow-color:var(--xhr-muted);
+                --nav-user-name-color:var(--xhr-text); --nav-user-divider-color:var(--xhr-line);
+                --nav-user-bg:var(--xhr-raised); --nav-user-bg-hover:#424242;
+            }
+
+            :is(#xhr-board-nav, #xhr-page-tools) { background:var(--xhr-surface); color:var(--xhr-text); border-color:var(--xhr-line); }
+            #xhr-board-nav :is(.xhr-board-head, .xhr-pinned-boards, .xhr-board-items),
+            #xhr-page-tools button + button { border-color:var(--xhr-line); }
+            #xhr-board-nav :is(.xhr-pins-head strong, .xhr-category-icon, .xhr-pins-head button, p), #xhr-page-tools button {
+                color:var(--xhr-muted);
+            }
+            #xhr-board-nav :is(.xhr-board-icon, .xhr-board-picker), #xhr-pins-settings input[type="search"] {
+                background:var(--xhr-raised); color:var(--xhr-text); border-color:var(--xhr-line);
+            }
+            #xhr-pins-settings .xhr-pins-choices { color:var(--xhr-body); }
+            #xhr-pins-settings input[type="checkbox"] { accent-color:#c8c8c8; }
+            #xhr-board-list :is(a, summary, button):hover, #xhr-page-tools button:hover {
+                background:#2e2e2e; color:var(--xhr-text);
+            }
+            #xhr-board-list a[aria-current="page"], #xhr-board-list a[aria-current="page"]:hover {
+                background:#424242; color:#f1f1f1; font-weight:650;
+            }
+            #xhr-board-list [aria-current="page"] .xhr-category-icon { color:inherit; }
+            :is(#xhr-board-nav, #xhr-page-tools) :focus-visible, #page-bbs-link [data-xhr-jump]:focus-visible {
+                outline:2px solid #d6dbe0; outline-offset:-2px;
+            }
+
+            :is(#page-bbs-community, #page-topic-link)::before, :is(#page-bbs-community, #page-topic-link)::after {
+                background-color:var(--xhr-canvas);
+            }
+            :is(#page-bbs-link, #page-user-profile, #page-creator-content-management, #page-creator-content-management-detail) > [data-mask-frame] {
+                > :is([data-mask="top-bg"], [data-mask="bottom-bg"]) { background-color:var(--xhr-canvas) !important; }
+                > :is([data-mask="top-edge"], [data-mask="bottom-edge"]) { background-color:var(--xhr-surface) !important; }
+            }
+            :is(#page-user-profile, #page-creator-content-management, #page-creator-content-management-detail) .scroll-list__top-btn {
+                background-color:var(--xhr-raised); color:var(--xhr-muted);
+            }
+            #page-bbs-community .list::before, #page-bbs-community .list::after, #page-topic-link .topic-link__main::after,
+            #page-topic-link .topic-link__list:has(.hb-cpt__loading):not(:has(.topic-link__item)) {
+                background-color:var(--xhr-surface);
+            }
+            :is(#page-bbs-community, #page-topic-link, #page-bbs-link) {
+                .list, .hb-bbs-home, .bbs-home__content-list, .topic-link__panel, .topic-link__header, .topic-link__filter-row,
+                .hb-cpt-page-header, .page-header__container-bg, .hb-cpt__slide-tab, .hb-cpt-slide-tab__function,
+                .hb-cpt__loading.circle, .link-comment, .comment__comment-header,
+                .hb-bbs-link__header, .link-reply__emoji-box,
+                .bbs-community-hot-topic, .bbs-link__related-recommend, .topic-aside__topic-indicator,
+                .topic__aside-miniprogram, .right-side-default :is(.qr-section, .app-link-item) {
+                    color:var(--xhr-text); background-color:var(--xhr-surface);
+                }
+                .bbs-content__forward-wrapper, .bbs-content__imgs-wrapper, .bbs-new-style-bottom__sub-rich, .image-text__games,
+                .page-header__back-btn:not(.trans), .header-image__container, .header-image__container .swiper-slide,
+                .link-comment__comment-children, .comment-children-item, .link-reply input,
+                .emoji-box__module-container, .aside-miniprogram__item, [data-xhr-jump] {
+                    background-color:var(--xhr-raised); color:var(--xhr-body);
+                }
+                .hb-bbs-home__feed-splitline::after, .hb-bbs-home__splitline::after, .topic-link__splitline::after,
+                .hb-bbs-post::after, .hb-bbs-image-text::after, .hb-bbs__video::after,
+                .link-comment__comment-item + .link-comment__comment-item:not(:hover)::before,
+                .comment-children__load-all::before, .link-comment .hb-cpt__slide-tab.underline::after {
+                    background-color:var(--xhr-line);
+                }
+                /* The site's 1px comment divider becomes a full-row overlay on hover. */
+                .link-comment__comment-item:hover::before, .comment-children-item:hover::after {
+                    background-color:rgba(255,255,255,.035);
+                }
+                .bbs-content__title, .link-section-title, .link-user__username, .page-header__username,
+                .page-header__share-btn, .slide-tab__tab-item.active, .hot-topic__header, .hot-topic-item__name,
+                .link-item__title, .related-recommend__container--header, .aside-miniprogram__header,
+                .aside-miniprogram__item--name, .right-side-default :is(.title, .app-link-item span),
+                .info-box__username, .bbs-home__topic-name {
+                    color:var(--xhr-text);
+                }
+                .bbs-content__content, .image-text__content, .post__content, .bbs-video__content-wrapper,
+                .comment-item__content, .children-item__comment-content, .link-reply__input, .hb-article .text {
+                    color:var(--xhr-body);
+                }
+                .link-reply__editor .hb-editor, .link-reply__editor .hb-editor p {
+                    color:var(--xhr-text); caret-color:currentColor;
+                }
+                .link-section-link-data, .user-info__line-2, .info-box__line-2, .list-content__username,
+                .bbs-new-style-bottom__actions, .bbs-new-style-bottom__feedback, .bbs-new-style-bottom__user-name,
+                .list-cotent__operation-btn, .xhr-comment-count, .slide-tab__tab-item:not(.active),
+                .topic-link__sorter, .link-item__desc, .hot-topic-item__hot, .right-side-default .subtitle,
+                .children-item__other-info, .children-item__reply-to, .comment-children__load-all, .link-reply__placeholder, .link-comment__target--comment,
+                .link-reply__operation-desc, .hb-article :is(.blockquote, .img-desc), .like-box:not(.active), .unlike-box:not(.active) {
+                    color:var(--xhr-muted);
+                }
+                /* Feed badges and pending loaders receive their original light palette as inline styles. */
+                .bbs-new-style-bottom__rich-stack, .bbs-new-style-bottom__rich-block.is-clickable, .hb-cpt__content-tag, .hb-cpt__image--default {
+                    background-color:var(--xhr-raised) !important;
+                }
+                span.bbs-new-style-bottom__rich-node, .hb-cpt__content-tag .content-tag-text { color:var(--xhr-body) !important; }
+                .hb-loading-spinner { background-color:var(--xhr-surface) !important; }
+                .page-header__user-info .page-header__username, .hb-bbs-link__header .page-header__share-btn,
+                .link-section-title .section-title__content, .link-reply__operation-item.active .hb-icon { color:var(--xhr-text) !important; }
+                .search__hot-rank .hot-rank__tab-item:not(.active) { color:var(--xhr-muted); }
+                .search__hot-rank .hot-rank__tab-item.active { color:var(--xhr-text); }
+                .children-item__comment-creator, :is(.link-comment, .hb-article, .image-text__content) a { color:var(--xhr-link); }
+                .link-reply__input-wrapper::after, .hb-article .blockquote, .hb-bbs-link__reply-target { border-color:var(--xhr-line); }
+                [data-xhr-jump]:hover { background-color:#383c40; }
+                .slide-tab-tab__bar, .swiper-pagination-bullet-active { background-color:var(--xhr-text); }
+                .el-input__wrapper { background-color:var(--xhr-raised); }
+                .el-input__wrapper input { color:var(--xhr-text); }
+                .el-input__wrapper input::placeholder, .link-reply__input::placeholder { color:var(--xhr-muted); }
+            }
+            ${CARD_SELECTOR}:has(> .xhr-comment-count) { --xhr-ink:var(--xhr-text); border-color:var(--xhr-line); }
+            #post-static, #post-static h1 { color:var(--xhr-text); }
+            #post-static figcaption { color:var(--xhr-muted); }
+
+            /* Account and search overlays may be mounted outside the page's content column. */
+            :is(.search__pull-list, .search-history, .nav-user-popover, .el-popper.search-input-popper,
+                .hb-cpt__popover-menu, .hb-cpt__alert) { background-color:var(--xhr-surface); color:var(--xhr-text); }
+            :is(.search__pull-list, .search-history, .search-input-popper, .nav-user-popover, .hb-cpt__popover-menu, .hb-cpt__alert) {
+                :is(.search-pull__section-title, .search-history__item, .search-pull__found-item, .suggestion__item-name,
+                    .hot-rank__list-item-game-name, .item-text, .nav-user-popover-name, .nav-user-popover-item,
+                    .hb-cpt__alert-title, .hb-cpt__popover-menu-item.plain) { color:var(--xhr-text) !important; }
+                .search-pull__history-item, .search-history__item::before { background-color:var(--xhr-raised); color:var(--xhr-text); }
+                :is(.suggestion__item, .search-pull__history-item, .hot-rank__list-item,
+                    .nav-user-popover-item, .hb-cpt__popover-menu-item):hover { background-color:#383c40; }
+                .nav-user-popover-divider, .suggestion__item + .suggestion__item::after { background-color:var(--xhr-line); }
+            }
+        }
+    `);
+    GM_addStyle(`
+        html[data-xhr-page="profile"] #page-user-profile {
+            .list { min-width:0; }
+            .name-box .detail-info { max-width:min(315px, calc(100vw - 122px)); }
+        }
+        html[data-xhr-page="profile"][data-xhr-hide-side] #page-user-profile {
+            max-width:960px;
+            > .content > .cpt-right-side { display:none; }
+        }
+        html[data-xhr-page="profile"][data-xhr-dark] #app #page-user-profile {
+            .user-profile-wrapper {
+                background:var(--xhr-surface); border-color:var(--xhr-line);
+            }
+            .list, .page-header__container-bg, .tab-list--wrapper, .qr-section, .app-link-item {
+                color:var(--xhr-text); background-color:var(--xhr-surface);
+            }
+            .page-header__back-btn, .link-tab-list, .detail-info, .detail-info::after,
+            .forbid-info, .bbs-content__forward-wrapper {
+                background-color:var(--xhr-raised); color:var(--xhr-text);
+            }
+            .name-box .name, .main-info, .bbs-info-item .value, .list-content__username,
+            .bbs-content__title, .article-title, .tab-item.active, .qr-text .title, .app-link-item span {
+                color:var(--xhr-text);
+            }
+            .bbs-content__content, .forbid-info p { color:var(--xhr-body); }
+            .info-box .desc, .sub-info, .bbs-info-item, .thumbs-up-box, .tab-item,
+            .content-list__bottom-line--modify, .content-list__comment, .content-list__like,
+            .bottom-line .left, .bottom-line .comment :is(span, i), .operation-btn, .list-cotent__operation-btn,
+            .qr-text .subtitle, .footer-info :is(a, span) { color:var(--xhr-muted); }
+            .list-content__forward-user { color:var(--xhr-link); }
+            .hb-cpt__article-list-content .operation-btn:hover::after { background-color:var(--xhr-raised); }
+            .tab-active-block { background-color:#424242; }
+            .user-profile-moment-item::after, .user-profile-article-item::after {
+                height:1px; background-color:var(--xhr-line);
+            }
+            .hb-loading-spinner, .hb-cpt__image--default { background-color:var(--xhr-surface) !important; }
+        }
+    `);
     let pageType = '';
     let currentPath;
     let pendingComments = false;
     let showSidebar = GM_getValue('showRecommendationSidebar', false);
     let hidePureCy = GM_getValue('hidePureCy', false);
+    const appearanceLabels = { site:'原站', dark:'深色', system:'跟随系统' };
+    let appearance = GM_getValue('appearance', 'site');
+    if (!Object.hasOwn(appearanceLabels, appearance)) appearance = 'site';
+    const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function applyAppearance() {
+        const dark = appearance === 'dark' || (appearance === 'system' && systemDark.matches);
+        document.documentElement?.toggleAttribute('data-xhr-dark', Boolean(pageType && dark));
+    }
+
+    systemDark.addEventListener('change', applyAppearance);
+    for (const [mode, label] of Object.entries(appearanceLabels)) {
+        GM_registerMenuCommand('阅读外观：' + label, () => {
+            GM_setValue('appearance', mode);
+            appearance = mode;
+            applyAppearance();
+        });
+    }
 
     function applySidebarPreference() {
         document.documentElement?.toggleAttribute('data-xhr-hide-side', !showSidebar);
@@ -1026,7 +1318,7 @@
     GM_registerMenuCommand('切换精简 / 完整顶栏', () => {
         compactHeader = !compactHeader;
         GM_setValue('compactHeader', compactHeader);
-        document.documentElement.toggleAttribute('data-xhr-compact-header', Boolean(pageType && compactHeader));
+        document.documentElement.toggleAttribute('data-xhr-compact-header', isReaderPage() && compactHeader);
         mountPageTools();
     });
 
@@ -1044,6 +1336,10 @@
         return pageType === 'list' || pageType === 'board';
     }
 
+    function isReaderPage() {
+        return isFeedPage() || pageType === 'post';
+    }
+
     function observePage() {
         const options = { childList: true, subtree: true };
         if (isFeedPage()) Object.assign(options, { attributeFilter: ['href'], characterData: true });
@@ -1052,13 +1348,16 @@
     }
 
     GM_registerMenuCommand('查看本页运行状态', () => {
-        const pageName = { list:'社区列表', board:'板块帖子', post:'帖子详情' }[pageType] || '其他页面';
+        const pageName = { list:'社区列表', board:'板块帖子', post:'帖子详情', profile:'个人主页', creator:'创作者中心', messages:'消息中心' }[pageType] || '其他页面';
         const lines = [`小黑盒 · 看帖 ${GM_info.script.version}`, `当前页面：${pageName}`];
         if (pageType) {
-            const side = document.querySelector('#page-bbs-community > .content > .cpt-right-side, #page-topic-link > .topic-link__content > .cpt-right-side, #page-bbs-link > .content > .cpt-right-side');
-            const sideState = side ? (side.getBoundingClientRect().width ? '可见' : '已收起') : '未找到';
-            lines.push('推荐右栏：' + sideState);
-            lines.push('网站顶栏：' + (compactHeader ? '精简' : '完整'));
+            if (pageType !== 'messages') {
+                const side = document.querySelector('.layout-normal > .content > .cpt-right-side, #page-bbs-community > .content > .cpt-right-side, #page-topic-link > .topic-link__content > .cpt-right-side, #page-bbs-link > .content > .cpt-right-side');
+                lines.push('推荐右栏：' + (side ? (side.getBoundingClientRect().width ? '可见' : '已收起') : '未找到'));
+            }
+            lines.push('网站顶栏：' + (isReaderPage() && compactHeader ? '精简' : '完整'));
+            const effective = document.documentElement.hasAttribute('data-xhr-dark') ? '深色' : '原站';
+            lines.push('阅读外观：' + appearanceLabels[appearance] + (appearance === 'system' ? '（' + effective + '）' : ''));
         }
         window.alert(lines.join('\n'));
     });
@@ -1084,6 +1383,9 @@
         if (/^\/(?:app\/)?bbs\/home\/?$/.test(currentPath)) pageType = 'list';
         else if (/^\/app\/topic\/link\/[1-9]\d*\/?$/.test(currentPath)) pageType = 'board';
         else if (/^\/(?:app\/bbs|bbs\/app)\/link\/\d+\/?$/.test(currentPath)) pageType = 'post';
+        else if (/^\/(?:app\/)?user\/profile\/\d+\/?$/.test(currentPath)) pageType = 'profile';
+        else if (/^\/(?:app\/)?creator\/content_management(?:\/home|\/detail\/\d+)?\/?$/.test(currentPath)) pageType = 'creator';
+        else if (/^\/(?:app\/)?message(?:\/home(?:\/(?:comment|award|follow|at))?|\/(?:notify|chat)\/[^/]+|\/stranger|\/discount)?\/?$/.test(currentPath)) pageType = 'messages';
         else pageType = '';
         if (fromBoard && pageType === 'board' && currentNav) {
             const picker = currentNav.querySelector('.xhr-board-picker');
@@ -1100,20 +1402,27 @@
             document.documentElement.dataset.xhrPage = pageType;
             // At document-start the root can be missing; register as soon as it exists, before the first paint.
             if (!startupStyleInstalled) {
-                GM_addStyle('html[data-xhr-page] #app > .website-loading { background:#f7f8f9; }');
+                GM_addStyle(`
+                    html[data-xhr-dark] {
+                        --xhr-canvas:#171a1d; color-scheme:dark; background-color:var(--xhr-canvas);
+                    }
+                    html[data-xhr-dark] body, html[data-xhr-dark] #app { background-color:var(--xhr-canvas); }
+                    html[data-xhr-page] #app > .website-loading { background:var(--xhr-canvas, #f7f8f9); }
+                `);
                 startupStyleInstalled = true;
             }
         } else delete document.documentElement.dataset.xhrPage;
+        applyAppearance();
         pendingComments = pageType === 'post' && location.hash === commentHash && !isReload;
-        if (pageType && isReload) keepRefreshAtTop();
+        if (isReaderPage() && isReload) keepRefreshAtTop();
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
-        document.documentElement.toggleAttribute('data-xhr-compact-header', Boolean(pageType && compactHeader));
-        if (pageType) mountPageTools();
+        document.documentElement.toggleAttribute('data-xhr-compact-header', isReaderPage() && compactHeader);
+        if (isReaderPage()) mountPageTools();
         else pageTools?.remove();
         mountBoardNav();
         applyToTree(document);
-        if (pageType) observePage();
+        if (isReaderPage()) observePage();
         return true;
     }
 
