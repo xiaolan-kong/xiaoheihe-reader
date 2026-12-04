@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.5.4
+// @version      0.5.5
 // @description  固定常用板块、浏览图文列表，以桌面排版阅读原帖和评论。
 // @match        https://www.xiaoheihe.cn/*
 // @match        https://xiaoheihe.cn/*
@@ -530,6 +530,9 @@
             #page-topic-link .topic-link__filter-row { top:76px; }
             #page-bbs-link > .content > .right { top:16px; }
             #page-bbs-link .hb-bbs-link__header { top:0; }
+            #page-bbs-link.layout-normal { --xhr-post-header-top:0px; }
+            /* The native frame still paints its top edge at the full header's 80px offset. */
+            #page-bbs-link > [data-mask-frame] > :is([data-mask="top-bg"], [data-mask="top-edge"]) { display:none; }
             #page-bbs-link.layout-normal > .content > .list { min-height:calc(100dvh - 32px); }
         }
         /* When the side gutters cannot hold the native controls, share the page's first action row. */
@@ -902,7 +905,17 @@
         }
         #page-bbs-link > .content > .list { min-width:0; }
         #page-bbs-link .hb-bbs-link__content { container-type:inline-size; }
-        #page-bbs-link :is(.post__container, .image-text__container, .hb-bbs__video, .link-comment, .hb-bbs-link__reply-target),
+        /* The site scrolls these pages on the document, with a 52px sticky post toolbar. */
+        #page-bbs-link.layout-normal .hb-bbs-link > .hb-cpt-page-header + .hb-cpt__scroll-list {
+            --xhr-post-toolbar-bottom:calc(var(--xhr-post-header-top, 80px) + 52px);
+        }
+        #page-bbs-link.layout-normal .hb-bbs-link > .hb-cpt-page-header + .hb-cpt__scroll-list .comment__comment-header {
+            top:var(--xhr-post-toolbar-bottom);
+        }
+        @media (max-width:460px) {
+            html:not([data-xhr-compact-header]) #page-bbs-link.layout-normal .hb-bbs-link > .hb-cpt-page-header:has(+ .hb-cpt__scroll-list) { top:80px; }
+        }
+        #page-bbs-link :is(.post__container, .image-text__container, .hb-bbs__video),
         #post-static {
             box-sizing:border-box; width:100%; max-width:var(--xhr-prose-width); margin-inline:auto;
         }
@@ -946,7 +959,7 @@
                 align-items:start; gap:clamp(20px, 2vw, 32px); padding:8px 8px 18px;
             }
             #page-bbs-link .hb-bbs-image-text > .image-text__header-image {
-                position:sticky; top:8px; min-width:0;
+                position:sticky; top:calc(var(--xhr-post-toolbar-bottom, 0px) + 8px); min-width:0;
             }
             #page-bbs-link .image-text__header-image .header-image__container { max-height:var(--xhr-media-height); }
             #page-bbs-link .image-text__header-image + .image-text__container {
@@ -964,10 +977,15 @@
             margin-inline:auto; object-fit:contain;
         }
         #page-bbs-link .bbs-video__video-container { aspect-ratio:16/9; padding:0; max-width:min(100%, 96dvh); margin-inline:auto; }
-        #page-bbs-link .link-comment { scroll-margin-top:5rem; }
+        #page-bbs-link .link-comment { scroll-margin-top:calc(var(--xhr-post-toolbar-bottom, 72px) + 8px); }
         #page-bbs-link .comment-item__content { font-size:14px; line-height:1.55; word-break:normal; overflow-wrap:anywhere; }
         #page-bbs-link .children-item__comment-content { font-size:13px; line-height:1.55; }
-        #page-bbs-link .hb-bbs-link__reply-target { padding-inline:clamp(6px, 1.2vw, 16px); }
+        #page-bbs-link .hb-bbs-link__reply-target { box-sizing:border-box; width:100%; }
+        @media (max-width:460px) {
+            #page-bbs-link .hb-bbs-link__reply-target { container-type:inline-size; padding-inline:0; }
+            /* The native composer is fixed to the viewport on phones. Size it to the post column. */
+            #page-bbs-link .hb-bbs-link__reply-target > .link-reply { left:auto; width:100cqi; }
+        }
         html[data-xhr-hide-cy] #page-bbs-link .link-comment {
             .comment-children-item:has(.children-item__comment-content[data-xhr-pure-cy]),
             .link-comment__comment-item:has(.comment-item__content[data-xhr-pure-cy]):not(:has(

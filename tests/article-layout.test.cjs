@@ -8,7 +8,8 @@ const browserChannel = process.env.BROWSER_CHANNEL || (process.platform === 'win
 
 async function installReader(page, script = scriptPath) {
     await page.evaluate(() => Object.assign(window, {
-        GM_getValue:(_, fallback) => fallback, GM_registerMenuCommand() {},
+        readerMenus:{}, GM_getValue:(_, fallback) => fallback, GM_setValue() {},
+        GM_registerMenuCommand(name, callback) { window.readerMenus[name] = callback; },
         GM_addStyle:css => { const style = document.createElement('style'); style.textContent = css; document.head.append(style); },
     }));
     await page.addScriptTag({path:script});
@@ -77,7 +78,7 @@ const paragraphs = [
 ];
 const imageText = paragraphs.join('\n\n\n');
 
-function imagePostFixture() {
+function imagePostFixture({pageMasks = false} = {}) {
     const photos = ['#506e76', '#b08771'].map((color, index) => 'data:image/svg+xml,' + encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500" viewBox="0 0 400 500">' +
         '<rect width="400" height="500" fill="' + color + '"/><circle cx="285" cy="135" r="68" fill="#ebdabe"/>' +
@@ -87,31 +88,51 @@ function imagePostFixture() {
     return `<!DOCTYPE html><meta charset="utf-8"><style>
       *{box-sizing:border-box} body{margin:0;background:#f7f8f9;color:#19232a;font:15px system-ui}
       #page-bbs-link{margin:16px auto;width:calc(100% - 24px);max-width:1032px;background:white;border-radius:8px}
+      #page-bbs-link > .content{display:flex;gap:16px}.content > .list{flex:1}.cpt-right-side{width:32%}
       .hb-bbs-link{height:calc(100dvh - 32px);display:flex;flex-direction:column}
       .hb-bbs-link__header,.hb-bbs-link__reply-target{flex:none;display:flex;justify-content:space-between;align-items:center;padding:0 20px;height:48px;background:white}
+      .hb-bbs-link__reply-target{padding-inline:16px}
       .hb-bbs-link__container{overflow:auto;min-height:0;flex:1;padding:0 16px;scrollbar-width:none}
+      @media(max-width:460px){.hb-bbs-link__container{padding:0}}
       .header-image__container{height:50vh;overflow:hidden;background:#f5f7f8}
       .swiper-wrapper,.swiper-slide,.header-image__item-image{height:100%}.header-image__item-image img{width:100%;height:100%;object-fit:contain}
       .header-image__container{position:relative}.header-image__right-btn{position:absolute;right:8px;top:48%}
       .header-image-pagination{text-align:center;color:#71818c;font-size:12px}
-      .image-text__container{padding:16px 12px}.link-section-user{font-size:13px;color:#65727a}
+      .image-text__container{padding:16px 12px}.link-section-user{display:flex;align-items:center;gap:8px;font-size:13px;color:#65727a}
+      .author-avatar{width:32px;height:32px;background:rgb(87,143,179)}.link-section-user button{margin-left:auto}
       .image-text__content{white-space:break-spaces;margin-top:12px;font-size:16px;line-height:25px}
-      .link-section-title{margin:10px 0}.link-comment{padding:20px 0 48px}
+      .link-section-title{margin:10px 0}
+      .comment__comment-header{font-size:15px;padding-left:12px}
+      .link-comment__comment-item{width:100%;padding:16px 16px 16px 0;border-block:1px solid #f0f2f4}
+      .comment-item__content-container{padding-left:56px}.comment-children-item{background:#f7f8fa;padding:4px 10px;border-radius:6px}
+      .link-reply{display:flex;align-items:center;gap:12px;width:100%}.link-reply input{flex:1;min-width:0;border:none;background:#f5f7f8;padding:8px}
       .hb-bbs-link__reply-target{border-top:1px solid #eceff1;font-size:13px;color:#717d85}
       button{cursor:pointer}
-      </style><section id="page-bbs-link" class="layout-normal"><div class="content"><div class="list"><div class="hb-bbs-link">
-      <header class="hb-bbs-link__header">‹　返回<div class="page-header--right"></div></header>
-      <main class="hb-bbs-link__container"><div class="hb-bbs-link__content">
+      @media(max-width:460px){.link-reply{position:fixed;left:0;bottom:0;width:100%}}
+      ${pageMasks ? `
+        #app > .nav{height:64px;position:sticky;top:0;background:white}
+        .hb-bbs-link{height:auto}.hb-bbs-link__container{overflow:visible}
+        .hb-bbs-link__header{position:sticky;top:80px;z-index:501;height:52px}
+        .hb-bbs-link__reply-target{position:sticky;bottom:0}
+        .link-comment{min-height:110vh}
+      ` : ''}
+      </style><div id="app">${pageMasks ? '<nav class="nav"><div class="nav-content"></div></nav>' : ''}
+      <section id="page-bbs-link" class="layout-normal"><div class="content"><div class="list"><div class="hb-bbs-link">
+      <header class="hb-bbs-link__header${pageMasks ? ' hb-cpt-page-header' : ''}">‹　返回<div class="page-header--right"></div></header>
+      <main class="hb-bbs-link__container${pageMasks ? ' hb-cpt__scroll-list' : ''}"><div class="hb-bbs-link__content">
       <article class="hb-bbs-image-text"><div class="image-text__header-image"><div class="header-image__container">
       <div class="swiper-wrapper">${photos.map((photo, i) => `<div class="header-image__item swiper-slide" ${i ? 'hidden' : ''}>
       <div class="header-image__item-image"><img src="${photo}" alt="第${i + 1}张图"></div></div>`).join('')}</div>
       <button class="header-image__right-btn" aria-label="下一张">›</button></div><div class="header-image-pagination">● ·</div></div>
-      <div class="image-text__container"><div class="link-section-user">阅读排版样例</div><h1 class="link-section-title">日常头发打理笔记</h1>
-      <div class="image-text__content"></div></div></article><section class="link-comment">全部评论</section></div></main>
-      <footer class="hb-bbs-link__reply-target">评论　·　收藏</footer></div></div></div></section>
+      <div class="image-text__container"><div class="link-section-user"><span class="author-avatar"></span>阅读排版样例<button>关注</button></div><h1 class="link-section-title">日常头发打理笔记</h1>
+      <div class="image-text__content"></div></div></article><section class="link-comment"><h2 class="comment__comment-header">全部评论</h2>
+      <div class="link-comment__comment-item"><div class="comment-item__content-container"><strong>盒友甲</strong><p class="comment-item__content">图里的步骤在桌面上看得更清楚了。</p>
+      <div class="comment-children-item"><p class="children-item__comment-content">盒友乙 回复 盒友甲：我也试了第二步。</p></div></div></div></section></div></main>
+      <footer class="hb-bbs-link__reply-target"><div class="link-reply"><input aria-label="写评论" placeholder="评论"><button>收藏</button></div></footer></div></div>
+      <aside class="cpt-right-side">推荐</aside></div></section></div>
       <dialog aria-label="原图"><img alt="查看配图" height="240"><button>关闭</button></dialog>
       <script>
-      document.querySelector('.image-text__content').textContent=${JSON.stringify(imageText)};
+      document.querySelector('.image-text__content').textContent=${JSON.stringify(pageMasks ? [imageText, imageText, imageText].join('\n\n') : imageText)};
       const slides=[...document.querySelectorAll('.swiper-slide')], viewer=document.querySelector('dialog');
       document.querySelector('.header-image__right-btn').onclick=()=>slides.forEach(slide=>slide.hidden=!slide.hidden);
       for(const slide of slides) slide.onclick=()=>{viewer.querySelector('img').src=slide.querySelector('img').src;viewer.showModal()};
@@ -141,6 +162,104 @@ async function readingMetrics(page) {
             stacked:prose.top >= gallery.bottom};
     });
 }
+
+test('原站顶部装饰不盖住头像和配图，文档滚动后相册停在帖头下方', async t => {
+    const browser = await chromium.launch({channel:browserChannel});
+    t.after(() => browser.close());
+    const page = await browser.newPage({viewport:{width:1440,height:850}});
+    const url = 'https://www.xiaoheihe.cn/app/bbs/link/123';
+    await page.route(url, route => route.fulfill({contentType:'text/html; charset=utf-8', body:imagePostFixture({pageMasks:true})}));
+    await page.goto(url);
+    await installReader(page);
+    // The site inserts these fixed, non-interactive paint layers after mounting the post.
+    await page.evaluate(() => {
+        const frame = document.createElement('div');
+        frame.dataset.maskFrame = '';
+        for (const [name, y, height, background, z] of [
+            ['top-bg','top:0',88,'#f7f8f9',20], ['top-edge','top:80px',8,'white',21],
+            ['bottom-edge','bottom:8px',8,'white',21], ['bottom-bg','bottom:0',8,'#f7f8f9',20],
+        ]) {
+            const mask = document.createElement('div');
+            mask.dataset.mask = name;
+            mask.style.cssText = 'position:fixed;pointer-events:none;left:120px;width:1200px;' +
+                y + ';height:' + height + 'px;background:' + background + ';z-index:' + z;
+            frame.append(mask);
+        }
+        document.querySelector('#page-bbs-link').append(frame);
+    });
+    const toggle = () => page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+    const shotDir = process.env.XHR_DETAIL_SHOT_DIR;
+    for (const compact of [true, false]) {
+        await toggle();
+        await page.evaluate(() => scrollTo(0, 0));
+        const author = await page.locator('.author-avatar').boundingBox();
+        const gallery = await page.locator('.header-image__container').boundingBox();
+        const png = await page.screenshot();
+        const samples = await page.evaluate(async ({png, points}) => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + png;
+            await img.decode();
+            const ctx = document.createElement('canvas').getContext('2d');
+            return points.map(([x, y]) => {
+                ctx.drawImage(img, Math.floor(x), Math.floor(y), 1, 1, 0, 0, 1, 1);
+                return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).join(',');
+            });
+        }, {png:png.toString('base64'), points:[[author.x + 5, author.y + 2], [gallery.x + 12, gallery.y + 8]]});
+        assert.equal(samples[0], '87,143,179', '作者头像上缘的实际像素，精简=' + compact);
+        assert.ok(['80,110,118','245,247,248'].includes(samples[1]), '首图上缘的实际像素 ' + samples[1]);
+        await page.getByRole('button', {name:'关注'}).click({trial:true});
+        if (shotDir && compact) await page.screenshot({path:path.join(shotDir, 'post-header-replay-055.png')});
+        await page.evaluate(() => scrollTo(0, 220));
+        assert.equal(await page.evaluate(() => scrollY), 220);
+        const header = await page.locator('.hb-bbs-link__header').boundingBox();
+        const pinned = await page.locator('.header-image__container').boundingBox();
+        assert.ok(pinned.y >= header.y + header.height, '滚动后相册 ' + pinned.y + ' 应在帖头下缘 ' + (header.y + header.height) + ' 之后');
+        await page.getByRole('button', {name:'看评论'}).click();
+        const comments = await page.getByRole('heading', {name:'全部评论'}).boundingBox();
+        assert.ok(comments.y >= header.y + header.height - 1 && comments.y < 850,
+            '看评论后标题 y=' + comments.y + '，帖头下缘=' + (header.y + header.height) + '，精简=' + compact);
+    }
+    assert.ok(await page.locator('[data-mask="top-bg"]').isVisible(), '恢复完整模式的原生装饰');
+    assert.ok(await page.locator('[data-mask="bottom-bg"]').isVisible(), '保留底部装饰');
+});
+
+test('全部评论、楼中楼与输入栏跟随帖子主栏，在窄窗和恢复推荐栏后仍可阅读', async t => {
+    const browser = await chromium.launch({channel:browserChannel});
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const url = 'https://www.xiaoheihe.cn/app/bbs/link/123';
+    await page.route(url, route => route.fulfill({contentType:'text/html; charset=utf-8', body:imagePostFixture()}));
+    await page.goto(url);
+    await installReader(page);
+    for (const [width, sidebar] of [[1440,false], [390,false], [1440,true]]) {
+        await page.setViewportSize({width, height:900});
+        if (sidebar) await page.evaluate(() => window.readerMenus['显示 / 隐藏推荐右栏']());
+        assert.equal(await page.locator('.cpt-right-side').isVisible(), sidebar);
+        const box = selector => page.locator(selector).boundingBox();
+        const column = await box('.content > .list');
+        if (width === 1440 && !sidebar) assert.equal(column.width, 1200);
+        const content = await box('.hb-bbs-link__content');
+        for (const selector of ['.link-comment', '.link-comment__comment-item', '.link-reply', '.hb-bbs-link__reply-target']) {
+            const rect = await box(selector);
+            const target = selector === '.hb-bbs-link__reply-target' ? column : content;
+            assert.ok(Math.abs(rect.x - target.x) <= 1 && Math.abs(rect.width - target.width) <= 1,
+                selector + ' 实宽 ' + rect.width + '，可用宽度 ' + target.width);
+        }
+        const nested = await box('.comment-children-item');
+        assert.equal(nested.x - content.x, 56, '楼中楼保留头像缩进');
+        assert.equal(nested.x + nested.width, content.x + content.width - 16);
+        await page.getByRole('button', {name:'看评论'}).click();
+        if (process.env.XHR_DETAIL_SHOT_DIR && width === 1440 && !sidebar) {
+            const section = await box('.link-comment');
+            const footer = await box('.hb-bbs-link__reply-target');
+            await page.screenshot({path:path.join(process.env.XHR_DETAIL_SHOT_DIR, 'post-comments-replay-055.png'),
+                clip:{x:column.x, y:section.y, width:column.width, height:footer.y + footer.height - section.y}});
+        }
+        await page.getByRole('textbox', {name:'写评论'}).fill('输入测试');
+        assert.equal(await page.getByRole('textbox', {name:'写评论'}).inputValue(), '输入测试');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+});
 
 test('图文帖保留原生轮播和完整正文，在宽栏并排、窄栏单列并可读到最后一段', async t => {
     const browser = await chromium.launch({channel:browserChannel});
