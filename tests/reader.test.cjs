@@ -8,7 +8,7 @@ const site = 'https://www.xiaoheihe.cn';
 const home = site + '/app/bbs/home';
 const script = fs.readFileSync(path.join(__dirname, '..', 'xiaoheihe-reader.user.js'), 'utf8');
 
-async function testPage(t) {
+async function testPage(t, beforeScript = '') {
     const browser = await chromium.launch({
         channel: process.env.BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chrome'),
         headless: true,
@@ -17,6 +17,7 @@ async function testPage(t) {
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     await page.addInitScript({ content: `
         if (window === top && location.origin === '${site}') {
+            ${beforeScript}
             window.unsafeWindow = window;
             window.GM_info = { script: { version: '${require('../package.json').version}' } };
             window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(key)) ?? fallback;
@@ -147,6 +148,92 @@ async function assertLikeBesideComments(card) {
     assert.ok(gap >= 0 && gap <= 16, '点赞与评论的横向间距 ' + gap);
     assert.ok(Math.abs(like.y + like.height / 2 - comments.y - comments.height / 2) <= 2, '点赞与评论同排');
 }
+
+async function setTabVisible(page, visible) {
+    // Headless Chromium keeps all tabs visible. Replay the browser lifecycle independently of its scroll position.
+    await page.evaluate(visible => {
+        Object.defineProperties(document, {
+            visibilityState: {configurable:true, value:visible ? 'visible' : 'hidden'},
+            hidden: {configurable:true, value:!visible},
+        });
+        document.dispatchEvent(new Event('visibilitychange', {bubbles:true}));
+    }, visible);
+}
+
+test('切回首页与板块列表保持原帖位置，随后可继续阅读', async t => {
+    const page = await testPage(t);
+    await mockCommunity(page);
+    for (const [pathname, list, scroll, id] of [
+        [home, '.bbs-home__content-list', '.bbs-home__content-list', 106],
+        [site + boardPath, '.topic-link__list', 'html', 306],
+    ]) {
+        await page.goto(pathname);
+        const post = 'a[href="/app/bbs/link/' + id + '"]';
+        const feed = page.locator(list);
+        if (list === scroll) await feed.evaluate(el => Object.assign(el.style, {height:'580px', overflow:'auto'}));
+        const scroller = page.locator(scroll);
+        const previous = await page.locator(post).evaluate((a, scroll) => {
+            document.querySelector(scroll).scrollTop += a.getBoundingClientRect().top - 260;
+            return a.getBoundingClientRect().top;
+        }, scroll);
+        assert.ok(await scroller.evaluate(el => el.scrollTop > 300));
+        await setTabVisible(page, false);
+        await scroller.evaluate(el => { el.scrollTop = 0; });
+        // Replay the site's return render: the list appears late with one new post above the saved one.
+        await feed.evaluate(el => {
+            const replacement = el.cloneNode(true), added = replacement.firstElementChild.cloneNode(true);
+            added.querySelector('a').setAttribute('href', '/app/bbs/link/9999');
+            replacement.prepend(added);
+            el.replaceChildren();
+            document.addEventListener('visibilitychange', () => setTimeout(() => el.replaceWith(replacement), 80), {once:true});
+        });
+        await setTabVisible(page, true);
+        await page.waitForFunction(({post, previous}) =>
+            Math.abs(document.querySelector(post)?.getBoundingClientRect().top - previous) <= 1,
+        {post, previous}, {timeout:3000});
+
+        await setTabVisible(page, false);
+        await setTabVisible(page, true);
+        assert.ok(Math.abs((await page.locator(post).boundingBox()).y - previous) <= 1);
+        const target = await scroller.evaluate(el => el.scrollTop + 160);
+        const box = await page.locator(post).boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + 12);
+        await page.mouse.wheel(0, 160);
+        await page.waitForFunction(({scroll, target}) => Math.abs(document.querySelector(scroll).scrollTop - target) <= 1,
+            {scroll, target}, {timeout:3000});
+        await feed.evaluate(el => el.lastElementChild.append(document.createComment('列表更新')));
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const actual = await scroller.evaluate(el => el.scrollTop);
+        assert.ok(Math.abs(actual - target) <= 1, '继续滚动后应停在 ' + target + '，实际 ' + actual);
+    }
+});
+
+test('浏览器回收标签后恢复原帖，手动刷新仍回顶', async t => {
+    const page = await testPage(t, `
+        history.scrollRestoration = 'manual';
+        if (sessionStorage.getItem('simulate-discard')) {
+            Object.defineProperty(document, 'wasDiscarded', {value:true});
+            sessionStorage.removeItem('simulate-discard');
+        }
+    `);
+    await mockCommunity(page);
+    await page.goto(home);
+    const post = 'a[href="/app/bbs/link/106"]';
+    const previous = await page.locator(post).evaluate(a => {
+        window.scrollBy(0, a.getBoundingClientRect().top - 240);
+        return a.getBoundingClientRect().top;
+    });
+    assert.ok(await page.evaluate(() => scrollY > 300));
+    await setTabVisible(page, false);
+    await page.evaluate(() => sessionStorage.setItem('simulate-discard', '1'));
+    await page.reload();
+    assert.equal(await page.evaluate(() => document.wasDiscarded), true);
+    await page.waitForFunction(({post, previous}) =>
+        Math.abs(document.querySelector(post)?.getBoundingClientRect().top - previous) <= 1,
+    {post, previous}, {timeout:3000});
+    await page.reload();
+    assert.equal(await page.evaluate(() => scrollY), 0);
+});
 
 test('精简顶栏保留可操作的个人菜单，跨页、刷新后保留，也可恢复', async t => {
     const page = await testPage(t);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.6.4
+// @version      0.6.5
 // @license      允许安装和使用本脚本。修改或再分发须另获授权。
 // @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。可选灰阶深色或跟随系统，支持精简顶栏、过滤纯插眼评论和视频手动播放。
 // @match        https://www.xiaoheihe.cn/*
@@ -428,6 +428,7 @@
     }
 
     function keepRefreshAtTop() {
+        if (document.hidden) return;
         const address = location.href;
         const controller = new AbortController();
         const options = {capture:true, passive:true, signal:controller.signal};
@@ -461,7 +462,8 @@
         for (const name of ['wheel', 'pointerdown', 'touchstart', 'keydown', 'click', 'pagehide', 'popstate', 'hashchange']) {
             window.addEventListener(name, release, options);
         }
-        window.addEventListener('urlchange', restore, options);
+        document.addEventListener('visibilitychange', release, options);
+        window.addEventListener('urlchange', () => { if (location.href !== address) release(); }, options);
         window.addEventListener('scroll', restore, options);
         if (document.readyState === 'complete') settle();
         else window.addEventListener('pageshow', settle, {...options, once:true});
@@ -494,6 +496,90 @@
 
     const CARD_SELECTOR = ':is(.bbs-home__content-item, .topic-link__item)';
     const cardLink = ':scope > a.hb-cpt__bbs-list-content[href]';
+
+    const feedPositionKey = 'xhr-tab-feed-position';
+    let hiddenFeedPosition, cancelFeedResume;
+
+    function feedScroller(card) {
+        for (let node = card.parentElement; node && node !== document.body; node = node.parentElement) {
+            if (node.scrollHeight > node.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)) return node;
+        }
+        return document.scrollingElement;
+    }
+
+    function captureFeedPosition() {
+        const root = document.querySelector(pageRoots[pageType]);
+        const cards = root?.querySelectorAll(CARD_SELECTOR);
+        if (!cards?.length) return;
+        const host = feedScroller(cards[0]);
+        if (!host?.scrollTop && !window.scrollY) return;
+        const box = host === document.scrollingElement ? null : host.getBoundingClientRect();
+        for (const card of cards) {
+            const rect = card.getBoundingClientRect();
+            if (rect.top >= Math.min(innerHeight, box?.bottom ?? innerHeight)) break;
+            if (rect.bottom <= Math.max(0, box?.top ?? 0) || !rect.height) continue;
+            const link = card.querySelector(cardLink);
+            if (getPostUrl(link?.href)) return {url:location.href, href:link.getAttribute('href'), top:rect.top, outer:window.scrollY};
+        }
+    }
+
+    function resumeFeed(position) {
+        if (!isFeedPage() || position?.url !== location.href || !getPostUrl(position.href) ||
+            !Number.isFinite(position.top) || !Number.isFinite(position.outer)) return;
+        const controller = new AbortController();
+        const options = {capture:true, passive:true, signal:controller.signal};
+        let frame, timer, link;
+        const stop = () => {
+            controller.abort();
+            changes.disconnect();
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+            cancelFeedResume = null;
+        };
+        const restore = () => {
+            frame = 0;
+            if (location.href !== position.url || document.hidden) return stop();
+            if (!link?.isConnected || link.getAttribute('href') !== position.href) {
+                const root = document.querySelector(pageRoots[pageType]);
+                link = root?.querySelector(CARD_SELECTOR + ' > a.hb-cpt__bbs-list-content[href="' + CSS.escape(position.href) + '"]');
+            }
+            if (!link) return;
+            const card = link.parentElement;
+            const host = feedScroller(card);
+            if (!card.getClientRects().length || !host) return;
+            if (host !== document.scrollingElement && window.scrollY !== position.outer) {
+                window.scrollTo({top:position.outer, behavior:'instant'});
+            }
+            const offset = card.getBoundingClientRect().top - position.top;
+            if (Math.abs(offset) > 1) host.scrollBy({top:offset, behavior:'instant'});
+        };
+        const schedule = () => { if (!frame) frame = requestAnimationFrame(restore); };
+        const changes = new MutationObserver(schedule);
+        changes.observe(document, {childList:true, subtree:true, attributeFilter:['href']});
+        for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click', 'popstate', 'hashchange', 'pagehide']) {
+            window.addEventListener(event, stop, options);
+        }
+        window.addEventListener('scroll', schedule, options);
+        // A resumed list may remount after the tab becomes visible. Yield immediately to reader input.
+        timer = setTimeout(stop, 5000);
+        cancelFeedResume = stop;
+        schedule();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        cancelFeedResume?.();
+        if (!isFeedPage()) return;
+        if (document.hidden) {
+            hiddenFeedPosition = captureFeedPosition();
+            try {
+                if (hiddenFeedPosition) sessionStorage.setItem(feedPositionKey, JSON.stringify(hiddenFeedPosition));
+                else sessionStorage.removeItem(feedPositionKey);
+            } catch { /* An ordinary tab switch can still use the in-memory position. */ }
+        } else {
+            resumeFeed(hiddenFeedPosition);
+            hiddenFeedPosition = null;
+        }
+    }, true);
 
     GM_addStyle(`
         html[data-xhr-page]:has(#xhr-page-tools) :is(#page-bbs-community, #page-topic-link, #page-bbs-link) .scroll-list__button-group > .scroll-list__top-btn { display:none !important; }
@@ -1383,7 +1469,10 @@
     let startupStyleInstalled = false;
     function syncRoute() {
         if (!document.documentElement || currentPath === location.pathname) return false;
-        const isReload = currentPath === undefined && performance.getEntriesByType('navigation')[0]?.type === 'reload';
+        const firstRoute = currentPath === undefined;
+        const isReload = firstRoute && !document.wasDiscarded && performance.getEntriesByType('navigation')[0]?.type === 'reload';
+        cancelFeedResume?.();
+        hiddenFeedPosition = null;
         observer.disconnect();
         const fromBoard = pageType === 'board';
         if (pageType === 'post') leaveDetail();
@@ -1422,6 +1511,13 @@
         } else delete document.documentElement.dataset.xhrPage;
         applyAppearance();
         pendingComments = pageType === 'post' && location.hash === commentHash && !isReload;
+        if (firstRoute && isFeedPage() && document.wasDiscarded) {
+            try {
+                hiddenFeedPosition = JSON.parse(sessionStorage.getItem(feedPositionKey));
+                sessionStorage.removeItem(feedPositionKey);
+            } catch { /* Storage may be unavailable. */ }
+            if (!document.hidden) resumeFeed(hiddenFeedPosition);
+        }
         if (isReaderPage() && isReload) keepRefreshAtTop();
         document.documentElement.toggleAttribute('data-xhr-hide-cy', pageType === 'post' && hidePureCy);
         applySidebarPreference();
