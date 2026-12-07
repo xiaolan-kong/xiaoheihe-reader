@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.6.3
+// @version      0.6.4
 // @license      允许安装和使用本脚本。修改或再分发须另获授权。
 // @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。可选灰阶深色或跟随系统，支持精简顶栏、过滤纯插眼评论和视频手动播放。
 // @match        https://www.xiaoheihe.cn/*
@@ -949,6 +949,14 @@
             --xhr-media-height:min(56dvh, 440px);
         }
         #page-bbs-link > .content > .list { min-width:0; }
+        #page-bbs-link.layout-normal > .content > .list > .hb-bbs-link:has(> .hb-cpt__scroll-list + .hb-bbs-link__reply-target) {
+            display:flex; flex-direction:column; min-height:inherit;
+            > .hb-cpt__scroll-list {
+                flex:1 0 auto;
+                &:has(> .hb-empty) { display:flex; flex-direction:column; }
+                > .hb-empty { margin-block:auto; }
+            }
+        }
         #page-bbs-link .hb-bbs-link__content { container-type:inline-size; }
         /* The site scrolls these pages on the document, with a 52px sticky post toolbar. */
         #page-bbs-link.layout-normal .hb-bbs-link > .hb-cpt-page-header + .hb-cpt__scroll-list {

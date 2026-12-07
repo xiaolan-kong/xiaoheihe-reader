@@ -261,6 +261,71 @@ test('全部评论、楼中楼与输入栏跟随帖子主栏，在窄窗和恢�
     }
 });
 
+test('短帖的输入栏贴近主栏底部，迟到的评论仍能滚动读到最后一条', async t => {
+    const browser = await chromium.launch({channel:browserChannel});
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const url = 'https://www.xiaoheihe.cn/app/bbs/link/123';
+    // Native document layout: the list has the viewport minimum; the reply target is sticky inside the post.
+    await page.route(url, route => route.fulfill({contentType:'text/html; charset=utf-8', body:`<!DOCTYPE html>
+        <style>
+          *{box-sizing:border-box}body{margin:0}.nav{height:64px}
+          .layout-normal{max-width:1032px;margin:0 auto;padding:16px 0}
+          .layout-normal .content{display:flex;gap:16px}
+          .layout-normal .content .list{flex:1;width:0;min-height:calc(100vh - 96px)}
+          .hb-bbs-link__header{height:52px;position:sticky;top:80px}
+          .comment__comment-header{margin:0;padding:12px}.hb-empty{padding:32px 0;text-align:center}.hb-bbs-link__container{padding:0 16px}
+          #page-bbs-link .hb-bbs-link__reply-target{position:sticky;bottom:16px;padding:0 16px}
+          #page-bbs-link .link-comment__reply{position:relative;bottom:auto;padding:8px 0}
+        </style><div id="app"><nav class="nav"><div class="nav-content"></div></nav>
+        <section id="page-bbs-link" class="layout-normal"><div class="content"><div class="list"><div class="hb-bbs-link">
+          <header class="hb-bbs-link__header hb-cpt-page-header">返回</header>
+          <main class="hb-cpt__scroll-list hb-bbs-link__container"><div class="hb-bbs-link__content"><article>短帖正文</article>
+            <section class="link-comment"><h3 class="comment__comment-header">全部评论 1</h3></section>
+          </div><div class="hb-empty">暂无内容</div></main><footer class="hb-bbs-link__reply-target"><div class="link-reply link-comment__reply">
+            <textarea aria-label="写评论" rows="1"></textarea></div></footer>
+        </div></div></div></section></div>`}));
+    const editor = page.getByRole('textbox', {name:'写评论'});
+    const footer = page.locator('.hb-bbs-link__reply-target');
+    for (const width of [1440, 390]) {
+        await page.setViewportSize({width,height:814});
+        await page.goto(url);
+        await installReader(page);
+        for (const compact of [false, true]) {
+            if (compact) await page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+            await editor.evaluate((el, rows) => { el.rows = rows; }, compact ? 4 : 1);
+            const column = await page.locator('.content > .list').boundingBox();
+            const bar = await footer.boundingBox();
+            const gap = column.y + column.height - bar.y - bar.height;
+            assert.ok(Math.abs(gap) <= 1, `${width}px 精简=${compact}，短帖栏底距输入栏底 ${gap}px`);
+            assert.ok(Math.abs(814 - bar.y - bar.height - 16) <= 1, '输入栏可见且保留底部 16px 页边距');
+            const header = await page.locator('.comment__comment-header').boundingBox();
+            const empty = await page.getByText('暂无内容', {exact:true}).boundingBox();
+            assert.ok(Math.abs((empty.y + empty.height / 2) - (header.y + header.height + bar.y) / 2) <= 8,
+                '空提示在评论标题与输入栏之间居中');
+            await editor.click({trial:true});
+        }
+        await page.locator('.hb-empty').evaluate(el => {
+            const comments = Array.from({length:45}, (_, i) => {
+                const row = document.createElement('p');
+                row.className = 'comment-item__content';
+                row.textContent = '异步评论 ' + (i + 1);
+                return row;
+            });
+            el.remove();
+            document.querySelector('.link-comment').append(...comments);
+        });
+        await page.evaluate(() => window.scrollTo(0, 250));
+        const sticky = await footer.boundingBox();
+        assert.ok(Math.abs(814 - sticky.y - sticky.height - 16) <= 1, '阅读长评论时输入栏仍贴底');
+        await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+        const last = await page.getByText('异步评论 45', {exact:true}).boundingBox();
+        const bar = await footer.boundingBox();
+        assert.ok(last.y >= 0 && last.y + last.height <= bar.y, '评论加载后，滚到底能看到完整末条');
+        assert.ok(Math.abs(814 - bar.y - bar.height - 16) <= 1);
+    }
+});
+
 test('图文帖保留原生轮播和完整正文，在宽栏并排、窄栏单列并可读到最后一段', async t => {
     const browser = await chromium.launch({channel:browserChannel});
     t.after(() => browser.close());
