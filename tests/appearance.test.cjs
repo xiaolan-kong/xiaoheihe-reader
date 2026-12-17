@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright-core');
+const {openSettings, changeSetting} = require('./settings-controls.cjs');
 
 const site = 'https://www.xiaoheihe.cn';
 const home = site + '/app/bbs/home';
@@ -40,8 +41,8 @@ async function newPage(t, postMarkup = article) {
         window.GM_info = {script:{version:'test'}};
         window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(key)) ?? fallback;
         window.GM_setValue = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-        window.menus = {};
-        window.GM_registerMenuCommand = (label, fn) => { window.menus[label] = fn };
+        window.readerMenus = {};
+        window.GM_registerMenuCommand = (label, fn) => { window.readerMenus[label] = fn };
         window.GM_addStyle = css => {
             const add = () => {
                 const style = document.createElement('style');
@@ -55,8 +56,55 @@ async function newPage(t, postMarkup = article) {
     return page;
 }
 
-const mode = (page, name) => page.evaluate(label => window.menus['阅读外观：' + label](), name);
+const mode = (page, name) => changeSetting(page, 'radio', name);
 const waitDark = (page, expected) => page.waitForFunction(dark => document.documentElement.hasAttribute('data-xhr-dark') === dark, expected, {timeout:3000});
+
+test('阅读设置沿用已有偏好，开关和三档外观可用键盘操作', async t => {
+    const page = await newPage(t);
+    await page.goto(post);
+    await page.evaluate(() => {
+        localStorage.setItem('appearance', '"system"');
+        localStorage.setItem('showRecommendationSidebar', 'true');
+        localStorage.setItem('compactHeader', 'true');
+    });
+    await page.reload();
+    assert.deepEqual(await page.evaluate(() => Object.keys(window.readerMenus).sort()), ['查看本页运行状态', '阅读设置']);
+    const dialog = await openSettings(page);
+    await openSettings(page);
+    assert.equal(await dialog.count(), 1);
+    const sidebar = dialog.getByRole('switch', {name:'显示推荐右栏'});
+    const compact = dialog.getByRole('switch', {name:'精简顶栏'});
+    const hideCy = dialog.getByRole('switch', {name:'隐藏纯插眼评论'});
+    assert.equal(await sidebar.isChecked(), true);
+    assert.equal(await compact.isChecked(), true);
+    assert.equal(await hideCy.isChecked(), false);
+    assert.equal(await dialog.getByRole('radio', {name:'跟随系统'}).isChecked(), true);
+
+    for (const width of [1400, 360]) {
+        await page.setViewportSize({width, height:640});
+        const box = await dialog.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= width + 1 && box.y >= 0 && box.y + box.height <= 641);
+        await dialog.getByRole('button', {name:'关闭'}).click({trial:true});
+        await hideCy.click({trial:true});
+    }
+    await hideCy.focus();
+    await page.keyboard.press('Space');
+    assert.equal(await hideCy.isChecked(), true);
+    assert.ok(await page.locator('html[data-xhr-hide-cy]').count());
+    await dialog.getByRole('radio', {name:'深色'}).focus();
+    await page.keyboard.press('Space');
+    await waitDark(page, true);
+    assert.equal(await dialog.getByRole('radio', {checked:true}).count(), 1);
+    assert.equal(await dialog.getByRole('radio', {name:'深色'}).isChecked(), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    await page.reload();
+    await openSettings(page);
+    assert.equal(await hideCy.isChecked(), true);
+    assert.equal(await dialog.getByRole('radio', {name:'深色'}).isChecked(), true);
+    await dialog.getByRole('button', {name:'关闭'}).click();
+    await dialog.waitFor({state:'hidden'});
+});
 
 test('外观选择跨刷新生效，系统变化实时响应；离开适配范围后交还官网配色', async t => {
     const page = await newPage(t);
@@ -94,7 +142,7 @@ test('外观选择跨刷新生效，系统变化实时响应；离开适配范�
     const status = await page.evaluate(() => {
         let message;
         window.alert = value => { message = value; };
-        window.menus['查看本页运行状态']();
+        window.readerMenus['查看本页运行状态']();
         return message;
     });
     assert.match(status, /阅读外观：跟随系统.*深色/);

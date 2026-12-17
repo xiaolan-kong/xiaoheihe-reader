@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { changeSetting } = require('./settings-controls.cjs');
 
 const scriptPath = path.join(__dirname, '..', 'xiaoheihe-reader.user.js');
 const browserChannel = process.env.BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chrome');
@@ -187,7 +188,7 @@ test('原站顶部装饰不盖住头像和配图，文档滚动后相册停在�
         }
         document.querySelector('#page-bbs-link').append(frame);
     });
-    const toggle = () => page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+    const toggle = () => changeSetting(page, 'switch', '精简顶栏');
     const shotDir = process.env.XHR_DETAIL_SHOT_DIR;
     for (const compact of [true, false]) {
         await toggle();
@@ -233,7 +234,7 @@ test('全部评论、楼中楼与输入栏跟随帖子主栏，在窄窗和恢�
     await installReader(page);
     for (const [width, sidebar] of [[1440,false], [390,false], [1440,true]]) {
         await page.setViewportSize({width, height:900});
-        if (sidebar) await page.evaluate(() => window.readerMenus['显示 / 隐藏推荐右栏']());
+        if (sidebar) await changeSetting(page, 'switch', '显示推荐右栏');
         assert.equal(await page.locator('.cpt-right-side').isVisible(), sidebar);
         const box = selector => page.locator(selector).boundingBox();
         const column = await box('.content > .list');
@@ -292,7 +293,7 @@ test('短帖的输入栏贴近主栏底部，迟到的评论仍能滚动读到�
         await page.goto(url);
         await installReader(page);
         for (const compact of [false, true]) {
-            if (compact) await page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+            if (compact) await changeSetting(page, 'switch', '精简顶栏');
             await editor.evaluate((el, rows) => { el.rows = rows; }, compact ? 4 : 1);
             const column = await page.locator('.content > .list').boundingBox();
             const bar = await footer.boundingBox();

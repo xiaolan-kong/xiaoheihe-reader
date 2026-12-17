@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { changeSetting } = require('./settings-controls.cjs');
 
 const site = 'https://www.xiaoheihe.cn';
 const home = site + '/app/bbs/home';
@@ -24,7 +25,6 @@ async function testPage(t, beforeScript = '') {
             window.GM_setValue = (key, value) => localStorage.setItem(key, JSON.stringify(value));
             window.readerMenus = Object.create(null);
             window.GM_registerMenuCommand = (name, callback) => { window.readerMenus[name] = callback; };
-            window.toggleReaderSidebar = () => window.readerMenus['显示 / 隐藏推荐右栏']();
             window.GM_addStyle = css => {
                 const add = () => {
                     const style = document.createElement('style');
@@ -58,7 +58,7 @@ test('纯插眼过滤可恢复，保留带图、正文及有回复的楼层', as
     await page.route(post, route => route.fulfill({ contentType: 'text/html; charset=utf-8',
         body: '<div id="page-bbs-link"><div class="link-comment">' + rows + '</div></div>' }));
     await page.goto(post);
-    const toggle = () => page.evaluate(() => window.readerMenus['显示 / 隐藏纯插眼评论']());
+    const toggle = () => changeSetting(page, 'switch', '隐藏纯插眼评论');
     const empty = page.locator('#empty');
     assert.equal(await page.locator('#literal').isVisible(), true);
     await toggle();
@@ -240,7 +240,7 @@ test('精简顶栏保留可操作的个人菜单，跨页、刷新后保留，�
     await mockCommunity(page);
     await page.goto(home);
     const header = page.locator('#app > .nav');
-    const toggle = () => page.evaluate(() => window.readerMenus['切换精简 / 完整顶栏']());
+    const toggle = () => changeSetting(page, 'switch', '精简顶栏');
     const publish = header.getByText('发布内容');
     assert.ok(await publish.isVisible());
     await toggle();
@@ -292,10 +292,10 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
         });
         assert.ok(status.includes(require('../package.json').version));
         assert.ok(!status.includes('预览'));
-        await page.evaluate(() => window.toggleReaderSidebar());
+        await changeSetting(page, 'switch', '显示推荐右栏');
         await page.reload();
         assert.equal(await page.locator('.cpt-right-side').isVisible(), true);
-        await page.evaluate(() => window.toggleReaderSidebar());
+        await changeSetting(page, 'switch', '显示推荐右栏');
         const listing = page.locator('.bbs-home__content-list');
         await listing.evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), card(202));
         const appended = listing.locator('.bbs-home__content-item').last();
@@ -342,6 +342,39 @@ test('卡片点击缩略图及标题直接进入原帖，保留动态评论和�
     assert.deepEqual(errors, []);
 });
 
+
+test('搜索结果只排三张缩略图，原站查看器从点击位置继续翻到后面的图片', async t => {
+    const page = await testPage(t);
+    const search = site + '/app/search/list?q=pokecatch';
+    await page.route(search, route => route.fulfill({contentType:'text/html; charset=utf-8',
+        body:'<div id="app"><div id="page-bbs-list"><div class="bbs-content__imgs-wrapper">' +
+            [1, 2, 3].map(i => '<div class="bbs-content__image"><span>图' + i + '</span></div>').join('') +
+            '<div class="bbs-content__image-cnt">共4张</div></div></div></div>'}));
+    await page.goto(search);
+    const urls = [1, 2, 3, 4].map(i => 'https://imgheybox1.max-c.com/bbs/' + i + '.jpg');
+    await page.evaluate(imgs => {
+        const app = document.querySelector('#app');
+        const gallery = app.querySelector('.bbs-content__imgs-wrapper');
+        const tiles = imgs.slice(0, 3).map(src => ({src}));
+        const parent = {props:{link:{imgs}}};
+        const children = [...gallery.querySelectorAll('.bbs-content__image')].map((el, index) => {
+            const props = {index, imgs:tiles, useViewer:true};
+            el.onclick = () => {
+                window.opened = {index:props.index, urls:props.imgs.map(item => item.src ?? item)};
+            };
+            return {el, component:{parent, props}};
+        });
+        app._vnode = {el:app, component:{subTree:{el:gallery, children}}};
+    }, urls);
+    for (const index of [2, 0, 2]) {
+        await page.getByText('图' + (index + 1)).click();
+        assert.deepEqual(await page.evaluate(() => window.opened), {index, urls});
+    }
+    assert.equal(await page.locator('.bbs-content__image').count(), 3);
+    await page.evaluate(() => { document.querySelector('#app')._vnode = null; });
+    await page.getByText('图2').click();
+    assert.deepEqual(await page.evaluate(() => window.opened), {index:1, urls:urls.slice(0, 3)});
+});
 
 function boardNavigation(page) {
     return page.getByRole('navigation', {name:'社区板块'});
@@ -567,10 +600,7 @@ test('公开站精简顶栏释放页面高度，三种页宽下登录、页面�
         [site + boardPath, '.topic-link__filter-row', '.topic-link__sorter', '.topic-link__item'],
         [site + '/app/bbs/link/198037382', '.hb-bbs-link__header', '[data-xhr-jump]', '#page-bbs-link > .content > .list'],
     ];
-    const toggle = () => page.evaluate(async () => {
-        window.readerMenus['切换精简 / 完整顶栏']();
-        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-    });
+    const toggle = () => changeSetting(page, 'switch', '精简顶栏');
     for (const [url, row, neighbor, content] of cases) {
         await page.goto(url, {waitUntil:'domcontentloaded'});
         const post = row === '.hb-bbs-link__header';
@@ -640,6 +670,8 @@ test('首页搜索覆盖侧栏，关闭后可继续选择板块', {skip:!process
     await nav.waitFor();
     for (const width of [390, 900, 1440]) {
         await page.setViewportSize({width, height:850});
+        await page.waitForFunction(() => document.querySelector('.bbs-home__content-item') &&
+            document.scrollingElement.scrollHeight - innerHeight >= 500);
         for (const offset of [0, 500]) {
             await page.evaluate(y => window.scrollTo(0, y), offset);
             await page.waitForFunction(y => Math.abs(scrollY - y) <= 1, offset);
@@ -705,7 +737,7 @@ test('公开首页三档布局、板块同文档导航与历史、刷新及回�
     await nav.getByRole('button', {name:'完成设置'}).click();
     await page.evaluate(() => { document.documentElement.dataset.navigationMarker = 'original'; });
     await chooseBoard(page, 'Steam');
-    await page.waitForURL('**' + boardPath);
+    await page.waitForURL('**' + boardPath, {waitUntil:'commit'});
     const feed = page.locator('#page-topic-link .topic-link__list');
     const firstPost = feed.locator('.topic-link__item > a.hb-cpt__bbs-list-content').first();
     await firstPost.waitFor({timeout:45000});
@@ -738,18 +770,18 @@ test('公开首页三档布局、板块同文档导航与历史、刷新及回�
     const pinned = nav.locator('.xhr-pins-links').getByRole('link', {name:'数码硬件', exact:true});
     const hardwarePath = await pinned.getAttribute('href');
     await pinned.click();
-    await page.waitForURL(site + hardwarePath);
+    await page.waitForURL(site + hardwarePath, {waitUntil:'commit'});
     await page.waitForFunction(previous => [...document.querySelectorAll('#page-topic-link .topic-link__item > a[href]')]
         .some(link => !previous.includes(link.href)), steamPosts, {timeout:45000});
-    await page.goBack();
-    await page.waitForURL(site + boardPath);
+    await page.goBack({waitUntil:'commit'});
+    await page.waitForURL(site + boardPath, {waitUntil:'commit'});
     await nav.locator('a[aria-current="page"]').filter({hasText:'Steam'}).first().waitFor();
     await firstPost.waitFor({timeout:45000});
     await chooseBoard(page, '推荐首页');
-    await page.waitForURL(home);
+    await page.waitForURL(home, {waitUntil:'commit'});
     await firstCard.waitFor({timeout:45000});
-    await page.goBack();
-    await page.waitForURL(site + boardPath);
+    await page.goBack({waitUntil:'commit'});
+    await page.waitForURL(site + boardPath, {waitUntil:'commit'});
     await firstPost.waitFor({timeout:45000});
     assert.equal(documents, initialLoads, '固定板块、切板和前后历史应沿用同一文档');
     assert.equal(await page.locator('html').getAttribute('data-navigation-marker'), 'original');

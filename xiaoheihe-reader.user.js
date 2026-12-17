@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         小黑盒 · 看帖
 // @namespace    https://github.com/xiaolan-kong/xiaoheihe-reader
-// @version      0.6.5
+// @version      0.7.1
 // @license      允许安装和使用本脚本。修改或再分发须另获授权。
 // @description  为小黑盒网页版添加板块侧栏和常用板块，默认收起推荐右栏，优化帖子图文与评论排版。可选灰阶深色或跟随系统，支持精简顶栏、过滤纯插眼评论和视频手动播放。
 // @match        https://www.xiaoheihe.cn/*
@@ -24,18 +24,18 @@
     const directoryKey = 'xhr-public-boards-v2';
     let directoryRequest, currentNav, syncHomeBoards;
 
-    function boardImageURL(value) {
+    function siteImageURL(value) {
         try {
             const url = new URL(value);
             if (url.protocol === 'https:' && !url.username && !url.password &&
                 /(^|\.)(max-c\.com|steamstatic\.com|xiaoheihe\.cn)$/.test(url.hostname)) return url.href;
-        } catch { /* Some boards have no image. */ }
+        } catch { /* Ignore missing or invalid image URLs. */ }
         return '';
     }
 
     function publicBoard(item) {
         if (!/^[1-9]\d*$/.test(item?.topic_id) || item.valid === 0 || typeof item.name !== 'string' || !item.name.trim()) return null;
-        return {topic_id:String(item.topic_id), name:item.name.trim(), small_pic_url:boardImageURL(item.small_pic_url || item.pic_url)};
+        return {topic_id:String(item.topic_id), name:item.name.trim(), small_pic_url:siteImageURL(item.small_pic_url || item.pic_url)};
     }
 
     function boardIcon(topic) {
@@ -290,7 +290,7 @@
                             if (topic) { items.append(boardLink(topic)); continue; }
                             const option = document.createElement('button');
                             option.type = 'button';
-                            option.append(boardIcon({name, small_pic_url:boardImageURL(originals[index].querySelector('img')?.src)}), name);
+                            option.append(boardIcon({name, small_pic_url:siteImageURL(originals[index].querySelector('img')?.src)}), name);
                             option.onclick = () => [...host.querySelectorAll('.bbs-home__topic-item')].find(el => el.textContent.trim() === name)?.click();
                             items.append(option);
                         }
@@ -1391,39 +1391,103 @@
     }
 
     systemDark.addEventListener('change', applyAppearance);
-    for (const [mode, label] of Object.entries(appearanceLabels)) {
-        GM_registerMenuCommand('阅读外观：' + label, () => {
-            GM_setValue('appearance', mode);
-            appearance = mode;
-            applyAppearance();
-        });
-    }
 
     function applySidebarPreference() {
         document.documentElement?.toggleAttribute('data-xhr-hide-side', !showSidebar);
     }
 
-    GM_registerMenuCommand('显示 / 隐藏推荐右栏', () => {
-        showSidebar = !showSidebar;
-        GM_setValue('showRecommendationSidebar', showSidebar);
-        applySidebarPreference();
-    });
-
-    GM_registerMenuCommand('切换精简 / 完整顶栏', () => {
-        compactHeader = !compactHeader;
-        GM_setValue('compactHeader', compactHeader);
-        document.documentElement.toggleAttribute('data-xhr-compact-header', isReaderPage() && compactHeader);
-        mountPageTools();
-    });
-
-    GM_registerMenuCommand('显示 / 隐藏纯插眼评论', () => {
-        hidePureCy = !hidePureCy;
-        GM_setValue('hidePureCy', hidePureCy);
-        if (pageType === 'post') {
-            document.documentElement.toggleAttribute('data-xhr-hide-cy', hidePureCy);
-            if (hidePureCy) document.querySelectorAll(commentBodySelector).forEach(markPureCy);
-            observePage();
+    GM_addStyle(`
+        #xhr-reader-settings {
+            position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(360px,calc(100vw - 24px));
+            max-height:calc(100dvh - 24px); overflow:auto; overscroll-behavior:contain; padding:20px;
+            border:1px solid var(--xhr-line,#d6dbdf); border-radius:14px; box-shadow:0 12px 48px #0003;
+            background:var(--xhr-surface,#fff); color:var(--xhr-text,#20252a);
+            font:14px/1.5 system-ui,sans-serif; text-align:start;
+            &::backdrop { background:rgb(0 0 0 / 36%); }
+            header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+            h2 { margin:0; color:inherit; font:650 18px/1.4 system-ui,sans-serif; }
+            button { width:30px; height:30px; padding:0; border:0; border-radius:6px; color:var(--xhr-muted,#52606b);
+                background:transparent; font:22px/1 system-ui,sans-serif; cursor:pointer; }
+            button:hover { background:var(--xhr-raised,#edf0f2); }
+            fieldset { min-width:0; margin:0 0 12px; padding:0 0 18px; border:0; border-bottom:1px solid var(--xhr-line,#e1e5e8); }
+            legend { margin:0 0 8px; padding:0; font-weight:600; }
+            .xhr-appearance { display:flex; gap:2px; padding:3px; border-radius:8px; background:var(--xhr-canvas,#eff1f3); }
+            .xhr-appearance label { position:relative; flex:1; min-width:0; text-align:center; cursor:pointer; }
+            .xhr-appearance input { position:absolute; inset:0; z-index:1; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+            .xhr-appearance span { display:block; padding:5px 0; border:1px solid transparent; border-radius:6px; }
+            .xhr-appearance input:checked + span { border-color:var(--xhr-line,#cbd1d5); background:var(--xhr-raised,#fff); font-weight:650; }
+            .xhr-switch-row { display:flex; align-items:center; justify-content:space-between; min-height:44px; gap:14px; cursor:pointer; }
+            input[role=switch] { appearance:none; flex:none; box-sizing:border-box; width:36px; height:22px; margin:0;
+                padding:2px; border:1px solid transparent; border-radius:99px; background:#747c83; cursor:pointer; }
+            input[role=switch]::before { content:''; display:block; width:16px; height:16px; border-radius:50%; background:white; }
+            input[role=switch]:checked { background:#467d32; }
+            input[role=switch]:checked::before { transform:translateX(14px); }
+            button:focus-visible, input[role=switch]:focus-visible, .xhr-appearance input:focus-visible + span {
+                outline:2px solid var(--xhr-link,#246b9c); outline-offset:2px;
+            }
+            @media (forced-colors:active) {
+                input[role=switch] { appearance:auto; }
+                input[role=switch]::before { content:none; }
+                .xhr-appearance input:checked + span { border-color:Highlight; }
+            }
         }
+    `);
+
+    GM_registerMenuCommand('阅读设置', () => {
+        if (document.querySelector('#xhr-reader-settings[open]')) return;
+        const dialog = document.createElement('dialog');
+        dialog.id = 'xhr-reader-settings';
+        dialog.setAttribute('aria-labelledby', 'xhr-settings-title');
+        dialog.innerHTML = `<header><h2 id="xhr-settings-title">阅读设置</h2>
+            <button type="button" aria-label="关闭" autofocus>×</button></header>
+            <fieldset><legend>阅读外观</legend><div class="xhr-appearance">` +
+            Object.entries(appearanceLabels).map(([mode, label]) =>
+                `<label><input type="radio" name="xhr-appearance" value="${mode}"><span>${label}</span></label>`).join('') +
+            '</div></fieldset>';
+        dialog.querySelector(`input[value="${appearance}"]`).checked = true;
+        dialog.querySelector('fieldset').onchange = event => {
+            const mode = event.target.value;
+            if (!Object.hasOwn(appearanceLabels, mode)) return;
+            appearance = mode;
+            GM_setValue('appearance', mode);
+            applyAppearance();
+        };
+
+        function addSwitch(text, key, checked, apply) {
+            const row = document.createElement('label');
+            row.className = 'xhr-switch-row';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.setAttribute('role', 'switch');
+            input.checked = checked;
+            input.onchange = () => {
+                GM_setValue(key, input.checked);
+                apply(input.checked);
+            };
+            row.append(text, input);
+            dialog.append(row);
+        }
+        addSwitch('显示推荐右栏', 'showRecommendationSidebar', showSidebar, enabled => {
+            showSidebar = enabled;
+            applySidebarPreference();
+        });
+        addSwitch('精简顶栏', 'compactHeader', compactHeader, enabled => {
+            compactHeader = enabled;
+            document.documentElement.toggleAttribute('data-xhr-compact-header', isReaderPage() && enabled);
+            mountPageTools();
+        });
+        addSwitch('隐藏纯插眼评论', 'hidePureCy', hidePureCy, enabled => {
+            hidePureCy = enabled;
+            if (pageType === 'post') {
+                document.documentElement.toggleAttribute('data-xhr-hide-cy', enabled);
+                if (enabled) document.querySelectorAll(commentBodySelector).forEach(markPureCy);
+                observePage();
+            }
+        });
+        dialog.querySelector('button').onclick = () => dialog.close();
+        dialog.addEventListener('close', () => dialog.remove(), {once:true});
+        (document.body || document.documentElement).append(dialog);
+        dialog.showModal();
     });
 
     function isFeedPage() {
@@ -1561,6 +1625,38 @@
             !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
     }
 
+    function siteApp() {
+        // Tampermonkey may run in a different JS world from the site's Vue app.
+        const site = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+        return site.document.getElementById('app');
+    }
+
+    function completeSearchGallery(image) {
+        function findImage(node) {
+            if (!node || (node.el?.nodeType === 1 && !node.el.contains(image))) return;
+            if (node.component) {
+                if (node.el === image && node.component.props?.useViewer) return node.component;
+                return findImage(node.component.subTree);
+            }
+            if (Array.isArray(node.children)) {
+                for (const child of node.children) {
+                    const match = findImage(child);
+                    if (match) return match;
+                }
+            }
+        }
+
+        try {
+            // The site passes only the visible tiles to the viewer. Keep the thumbnail layout intact.
+            const component = findImage(siteApp()?._vnode);
+            const props = component?.props;
+            const images = component?.parent?.props?.link?.imgs;
+            if (!Array.isArray(images) || !Array.isArray(props?.imgs) || images.length <= props.imgs.length) return;
+            if (props.imgs.every((tile, i) => tile?.src === images[i]) &&
+                images.every(url => typeof url === 'string' && siteImageURL(url))) props.imgs = images;
+        } catch { /* Leave the native click handler in charge if the component changes. */ }
+    }
+
     let navigationAttempt = 0;
     function useSiteRouter(url) {
         const attempt = ++navigationAttempt;
@@ -1568,9 +1664,7 @@
         if (url.origin !== location.origin) return false;
         const path = url.pathname + url.search + url.hash;
         try {
-            // The site mounts Vue Router on #app. Tampermonkey may run in a different JS world.
-            const site = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
-            const router = site.document.getElementById('app')?.__vue_app__?.config?.globalProperties?.$router;
+            const router = siteApp()?.__vue_app__?.config?.globalProperties?.$router;
             if (typeof router?.push !== 'function' || !router.resolve(path).matched.length) return false;
             Promise.resolve(router.push(path)).then(onNavigation, () => {
                 if (attempt === navigationAttempt && location.href === from) location.assign(url.href);
@@ -1587,9 +1681,14 @@
     }
 
     document.addEventListener('click', event => {
-        if (!isFeedPage() || !plainClick(event)) return;
+        if (!plainClick(event)) return;
         const target = event.target;
         if (!(target instanceof Element)) return;
+        if (!isFeedPage()) {
+            const image = target.closest('#page-bbs-list .bbs-content__imgs-wrapper > .bbs-content__image');
+            if (image) completeSearchGallery(image);
+            return;
+        }
         const board = target.closest('#xhr-board-nav a[href]');
         if (board) {
             followSiteLink(event, board);
